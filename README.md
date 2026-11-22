@@ -1,14 +1,8 @@
-# DAMCS Reproduction: Multi-Agent Crafter with LLM Agents
+# CraftRelay
 
-This repository is an executable reproduction and engineering adaptation of the DAMCS project: [LLM-Powered Decentralized Generative Agents with Adaptive Hierarchical Knowledge Graph for Cooperative Planning](https://happyeureka.github.io/damcs/).
+CraftRelay runs a team of language-model agents in a shared Crafter world. Each agent plans from local observations and memory. To mine a diamond, the team must share resources, build tools and coordinate its crafting tasks.
 
-It runs multiple LLM-powered agents in a shared 2D Crafter world. The team must cooperate through resource gathering, crafting, memory, and structured information sharing to obtain a diamond.
-
-> This repository is based on the original project at [13RENDA/Mcrafter_LLM_Agent](https://github.com/13RENDA/Mcrafter_LLM_Agent). Please cite the DAMCS paper and respect the licenses of the upstream project and its dependencies when using this code.
-
-## What is reproduced
-
-The reproduction includes the following DAMCS components:
+## System components
 
 - **Multi-Agent Crafter (MAC)**: a shared, partially observable Crafter environment with configurable agent counts.
 - **LLM agents**: agents generate structured plans and actions from their observations and memory.
@@ -46,7 +40,7 @@ The default task is to collect a diamond. This requires the usual dependency cha
 
 ## Installation
 
-The recommended reproducible setup is the small, platform-friendly environment definition:
+The recommended setup is the small, platform-friendly environment definition:
 
 ```powershell
 conda env create -f environment-win.yml
@@ -91,7 +85,7 @@ python scripts\smoke_llm.py --mode both
 
 `smoke_llm.py` makes real provider requests when configuration is present, so it may incur API usage.
 
-## Run the reproduction
+## Run a crafting experiment
 
 Start with a short run and a dedicated output directory:
 
@@ -99,13 +93,13 @@ Start with a short run and a dedicated output directory:
 python run.py --agent_num 1 --step_num 10 --results_dir results\smoke --no_plot
 ```
 
-Run the main six-agent DAMCS-style experiment:
+Run a six-agent experiment:
 
 ```powershell
-python run.py --agent_num 6 --step_num 350 --results_dir results\damcs_6_agents
+python run.py --agent_num 6 --step_num 350 --results_dir results\craftrelay_6_agents
 ```
 
-This is the formal reproduction command used for a normal headless experiment. It requires a configured LLM provider because the agents call the selected model during planning and communication. For a quick demonstration or debugging run, reduce `--step_num` and use `--no_plot`.
+A headless experiment requires a configured LLM provider because the agents call the selected model during planning and communication. For a quick demonstration or debugging run, reduce `--step_num` and use `--no_plot`.
 
 Useful command-line options:
 
@@ -141,18 +135,6 @@ Controls:
 - `p`: pause or resume the simulation
 - `Esc`: quit
 
-## Relation to the original DAMCS project
-
-This repository is a reproduction and engineering adaptation, not the official DAMCS release. It follows the same high-level idea from the paper and project page: decentralized LLM agents cooperate in Multi-Agent Crafter using structured memory and communication.
-
-Main differences from the paper/original upstream project:
-
-- The code is organized as a runnable local reproduction with additional setup, smoke-test, and provider-configuration scripts.
-- The README documents a Windows/Conda workflow and Qwen/DashScope usage in addition to Azure OpenAI/OpenAI style configuration.
-- Local API keys are expected to live in `.env`; secret files and generated outputs are ignored by Git.
-- The default command is a practical DAMCS-style six-agent run, while exact paper metrics may require matching the paper's full experimental settings, model choices, random seeds, and evaluation protocol.
-- Some GUI and helper scripts are retained for visualization and debugging, so this repository is closer to a reproducible course/project implementation than a minimal paper artifact.
-
 ## Verification without an LLM
 
 Use the environment smoke test to verify Crafter, rendering dependencies, and multi-agent stepping without sending an API request:
@@ -183,18 +165,6 @@ python make_video_from_results.py --results_dir results\your_run --output_dir vi
 | Mixed or unexpected CSV results | Use a fresh `--results_dir` for each experiment. |
 | No model response | Check network access, API quota, selected model/deployment name, and provider timeout/retry settings. |
 
-## Citation
+## Source credits
 
-```bibtex
-@misc{yang2025damcs,
-  title={LLM-Powered Decentralized Generative Agents with Adaptive Hierarchical Knowledge Graph for Cooperative Planning},
-  author={Hanqing Yang and Jingdi Chen and Marie Siew and Tania Lorido-Botran and Carlee Joe-Wong},
-  year={2025},
-  eprint={2502.05453},
-  archivePrefix={arXiv},
-  primaryClass={cs.AI},
-  url={https://arxiv.org/abs/2502.05453}
-}
-```
-
-See the [DAMCS project page](https://happyeureka.github.io/damcs/) and the [paper on arXiv](https://arxiv.org/abs/2502.05453) for the original method and evaluation.
+The Crafter environment and agent implementation are adapted from [13RENDA/Mcrafter_LLM_Agent](https://github.com/13RENDA/Mcrafter_LLM_Agent).

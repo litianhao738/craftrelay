@@ -84,9 +84,8 @@ class CubeSimulation:
                         plans = [new.get(plan.agent_id, plan) for plan in plans]
                     analysis = self.adapter.generate(plans, observations,
                                                      max_scope_agents=self.controller.search_agents,
-                                                     selection=self.controller.selection,
                                                      editable_agents=set(editable)) \
-                        if self.controller.mode in ('auto', 'human', 'suggest') else None
+                        if self.controller.mode in ('auto', 'human') else None
                 else:
                     analysis = None
                 replies = [{'id': plan.agent_id, 'plan': asdict(plan), 'thoughts': None, 'error': None}
@@ -129,15 +128,11 @@ def main():
     args.team_board = 'off'  # the shared team board is Crafter-only
     output = Path(args.results_dir)
     controller = InterventionController(
-        output, mode=args.scope_mode, strategy=args.review_strategy, capacity=args.review_max_agents,
-        search_agents=args.scope_max_agents, selection=args.scope_selection,
-        request_budget=args.human_requests, review_trigger=args.review_trigger,
+        output, mode=args.scope_mode, capacity=args.review_max_agents,
+        search_agents=args.scope_max_agents, review_trigger=args.review_trigger,
         review_cooldown=args.review_cooldown, stall_steps=args.stall_steps, stall_fraction=args.stall_fraction,
         step_limit=args.step_num, timeout=args.review_timeout,
-        pause_mode=args.pause_mode,
-        evidence_mode=args.evidence_mode, revalidation=args.revalidation, environment='cube',
-        progress_mode=args.progress_mode, progress_commit=args.progress_commit == 'on',
-        slow_margin=args.slow_margin, progress_pause=args.progress_pause == 'on',
+        environment='cube', progress_mode=args.progress_mode, slow_margin=args.slow_margin,
         progress_prestage=args.progress_prestage == 'on',
     )
     write_json(output / 'config.json', experiment_config(args, 'cube'))

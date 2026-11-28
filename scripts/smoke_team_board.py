@@ -10,7 +10,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import smoke_repair_scopes as fixtures
 from scripts.smoke_repair_scopes import plan
 from scripts.smoke_progress import response
-from scripts.run_experiments import build_matrix, get_parser
 from memory_system.agent import Agent
 from memory_system.experiments import apply_condition
 from memory_system.intervention import InterventionController
@@ -83,15 +82,6 @@ class TeamBoardChecks(unittest.TestCase):
         apply_condition(args)
         self.assertEqual(args.team_board, 'off')
 
-    def test_ablation_suite_hides_the_board_in_one_row(self):
-        args = get_parser().parse_args(['--suite', 'ablation', '--seeds', '4', '--results_dir',
-                                        self.fixture.output.name])
-        rows = {row['variant']: row['command'] for row in build_matrix(args)}
-        command = rows['C-no-board']
-        self.assertEqual((command[command.index('--condition') + 1], command[command.index('--team_board') + 1]),
-                         ('C', 'off'))
-        self.assertTrue(command[command.index('--results_dir') + 1].endswith('noboard'))
-        self.assertEqual(rows['C-no-llm'][rows['C-no-llm'].index('--team_board') + 1], 'auto')
 
 
 if __name__ == '__main__':

@@ -122,16 +122,10 @@ def related_goals(milestone):
     return related
 
 
-def milestone_target(milestone):
-    """The milestone in the shape of a legality problem, for the fixed ``stage`` list."""
-    kind, subject, _ = CRAFTER_MILESTONES[milestone]
-    return {"kind": kind, "subject": subject}
-
-
 class Board:
     """Walking distances on the shared semantic map (indexed ``[x, y]``).
 
-    This is the map the DAMCS navigator already plans on. Other players, animals and
+    This is the map the agent navigator already plans on. Other players, animals and
     monsters block their cells; terrain changes are not predicted.
     """
 

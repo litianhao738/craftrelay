@@ -51,7 +51,7 @@ IDLE_PLAN = {
 }
     
 class Agent(AgentBase):
-    """DAMCS agent implemented as an AgentScope agent.
+    """CraftRelay planning agent built on AgentScope.
 
     `reply` is the planning step: it receives the step context as a Msg and
     returns a Msg whose metadata carries the structured ResponseEvent.

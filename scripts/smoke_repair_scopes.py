@@ -363,24 +363,6 @@ class RepairScopeChecks(unittest.TestCase):
         self.assertIsNone(report["selected"])
         self.assertIn("assignment budget", report["reason"])
 
-    def test_any_selection_ablation_picks_a_reproducible_verified_repair(self):
-        self.table(0)
-        self.table(1)
-        self.players[1].inventory["wood"] = 1
-        plans = [plan(0, "make_wood_pickaxe"), plan(1, "make_wood_pickaxe"), plan(2)]
-        minimal = generate_scope_candidates(plans, self.observations())
-        first = generate_scope_candidates(plans, self.observations(), selection="any")
-        second = generate_scope_candidates(plans, self.observations(), selection="any")
-        self.assertEqual(first["selected"], second["selected"])
-        self.assertEqual(first["selected"]["status"], "repairable")
-        # The ablation does not stop deepening once every target is covered.
-        self.assertEqual((minimal["search_stop"], first["search_stop"]), ("all_targets_covered", "scope_limit"))
-        self.assertEqual(first["selection"], "any")
-        self.assertGreaterEqual(len(first["selected"]["edited_agents"]), len(minimal["selected"]["edited_agents"]))
-        self.execute(plans, [Plan(**edit) for edit in first["selected"]["edits"]])
-        self.assertEqual(self.players[0].achievements["make_wood_pickaxe"], 1)
-        with self.assertRaises(ValueError):
-            generate_scope_candidates(plans, self.observations(), selection="largest")
 
     def test_unobserved_incoming_share_propagates_through_a_chain(self):
         self.table(2)
@@ -408,7 +390,8 @@ class RepairScopeChecks(unittest.TestCase):
         self.assertEqual(first["selected"], second["selected"])
         self.assertEqual(first["selected"]["edited_agents"], [1])
 
-    def test_pipeline_records_suggestion_without_extra_calls_or_applying_it(self):
+    def test_pipeline_applies_verified_fallback_without_extra_model_calls(self):
+        from memory_system.intervention import InterventionController
         self.table(0)
         self.table(1)
         self.players[1].inventory["wood"] = 1
@@ -422,30 +405,28 @@ class RepairScopeChecks(unittest.TestCase):
             calls.append(agent_id)
             return self.response(plans[agent_id])
 
-        obs = self.observations()
         trace_path = Path(self.output.name) / "coordination.jsonl"
+        controller = InterventionController(self.output.name, mode='auto')
         with patch("memory_system.agent.aget_completion", side_effect=completion), redirect_stdout(io.StringIO()):
             replies = AgentThinkingProcessor.process_agent_thinking_parallel(
-                agents, {agent.id: agent.context for agent in agents}, obs,
-                coordination_log=trace_path,
+                agents, {agent.id: agent.context for agent in agents}, self.observations(),
+                coordination_log=trace_path, scope_mode='auto', intervention=controller,
             )
+            AgentThinkingProcessor.update_agents_from_responses(agents, replies)
         self.assertEqual(len(calls), 7)  # 3 initial + 2 affected agents x 2 rounds.
-        self.assertTrue(agents[0].coordination_blocked)
-        self.assertEqual(replies[0]["scope_suggestion"]["edited_agents"], [1])
         trace = json.loads(trace_path.read_text(encoding="utf-8"))
         self.assertEqual(len(trace["rounds"]), 3)
         self.assertEqual(trace["scope_analysis"]["selected"]["edited_agents"], [1])
-        AgentThinkingProcessor.update_agents_from_responses(agents, replies)
-        self.assertEqual(agents[1].op, "make_wood_pickaxe")
-        self.assertEqual(len(agents[0].memory_system), 0)
-        self.assertEqual(self.players[0].inventory["wood"], 0)
-        self.assertEqual(self.players[1].inventory["wood"], 1)
+        self.assertEqual(agents[1].op, "share")
+        self.assertEqual(controller.commit_count, 1)
+        self.execute(plans, [Plan(**reply['plan_override']) for reply in replies if 'plan_override' in reply])
+        self.assertEqual(self.players[0].achievements['make_wood_pickaxe'], 1)
 
     def test_scope_off_and_diagnose_modes_skip_the_search(self):
         self.table(0)
         self.players[1].inventory["wood"] = 1
         plans = [plan(0, "make_wood_pickaxe"), plan(1), plan(2)]
-        for mode, scope_mode in [("repair", "off"), ("diagnose", "suggest"), ("off", "suggest")]:
+        for mode, scope_mode in [("repair", "off"), ("diagnose", "auto"), ("off", "auto")]:
             with self.subTest(mode=mode, scope=scope_mode):
                 agents = self.agents([plan(i) for i in range(3)])
 

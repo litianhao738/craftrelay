@@ -34,8 +34,8 @@ class CompleteMulitAgentSimulation:
     
     def __init__(self, agents, env, max_steps, n_players,
                  coordination_mode="repair", repair_rounds=2, coordination_log=None,
-                 scope_mode="suggest", scope_max_agents=None, intervention=None,
-                 execution_guard=None, review_step_seconds=1.0, reviewer=None, scope_selection="minimal",
+                 scope_mode="auto", scope_max_agents=None, intervention=None,
+                 execution_guard=None, review_step_seconds=1.0, reviewer=None,
                  checkpoint_dir=None, checkpoint_every=0, source_sha256=None, resume_state=None,
                  team_board=False):
         """``checkpoint_every``: save the whole running state to ``checkpoint_dir`` every
@@ -53,12 +53,11 @@ class CompleteMulitAgentSimulation:
         self.coordination_log = coordination_log
         self.scope_mode = scope_mode
         self.scope_max_agents = scope_max_agents
-        self.scope_selection = scope_selection
         self.intervention = intervention
         if self.intervention is None and scope_mode in ('auto', 'human'):
             self.intervention = InterventionController(agents[0].agent_dir.parent,
                                                        mode=scope_mode, search_agents=scope_max_agents,
-                                                       selection=scope_selection, step_limit=max_steps)
+                                                       step_limit=max_steps)
         self.execution_guard = execution_guard
         self.review_step_seconds = review_step_seconds
         self.reviewer = reviewer
@@ -150,7 +149,6 @@ class CompleteMulitAgentSimulation:
                         scope_max_agents=self.scope_max_agents,
                         intervention=self.intervention,
                         execution_guard=self.execution_guard,
-                        scope_selection=self.scope_selection,
                     )
                     self.agent_thinking_processor.update_agents_from_responses(
                         self.agents, agents_responses
@@ -310,15 +308,12 @@ def main():
                 seed=args.seed,
             )
             intervention = InterventionController(
-                round_results_dir, mode=args.scope_mode, strategy=args.review_strategy,
+                round_results_dir, mode=args.scope_mode,
                 capacity=args.review_max_agents, search_agents=args.scope_max_agents,
-                selection=args.scope_selection, request_budget=args.human_requests,
                 review_trigger=args.review_trigger, review_cooldown=args.review_cooldown, stall_steps=args.stall_steps,
                 stall_fraction=args.stall_fraction, step_limit=num_steps,
-                timeout=args.review_timeout, pause_mode=args.pause_mode, evidence_mode=args.evidence_mode,
-                revalidation=args.revalidation, progress_mode=args.progress_mode,
-                progress_commit=args.progress_commit == 'on', slow_margin=args.slow_margin,
-                progress_pause=args.progress_pause == 'on', progress_prestage=args.progress_prestage == 'on',
+                timeout=args.review_timeout, progress_mode=args.progress_mode,
+                slow_margin=args.slow_margin, progress_prestage=args.progress_prestage == 'on',
             )
             write_json(round_dir / 'config.json', config)
         review_server = ReviewServer(intervention.review_dir, args.review_port) \
@@ -331,7 +326,7 @@ def main():
             repair_rounds=args.repair_rounds,
             coordination_log=os.path.join(round_results_dir, "coordination.jsonl"),
             scope_mode=args.scope_mode,
-            scope_max_agents=args.scope_max_agents, scope_selection=args.scope_selection,
+            scope_max_agents=args.scope_max_agents,
             intervention=intervention, execution_guard=True,
             review_step_seconds=args.review_step_seconds,
             reviewer=ScriptedReviewer(args.scripted_decision, args.scripted_delay_steps)

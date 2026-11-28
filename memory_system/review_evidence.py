@@ -121,7 +121,7 @@ def evidence_facts(plans, observations, agents, navigator_actions=None):
     return facts
 
 
-def build_review_evidence(plans, observations, targets, edits, domains, expected, mode="compact"):
+def build_review_evidence(plans, observations, targets, edits, domains, expected):
     """Subset-minimal inventory/view groups relative to fixed plan background.
 
     Original protection obligations are fixed before deletion. Hiding a fact
@@ -148,7 +148,7 @@ def build_review_evidence(plans, observations, targets, edits, domains, expected
         return result.status == "repairable" and set(expected) <= set(result.covered_targets)
 
     sufficient = check(kept)
-    if mode == "compact" and sufficient:
+    if sufficient:
         removed = True
         while removed:
             removed = False
@@ -158,7 +158,7 @@ def build_review_evidence(plans, observations, targets, edits, domains, expected
                     removed = True
     retained = {key: value for key, value in facts.items()
                 if key.startswith("agent:") or key in kept}
-    return {"mode": mode, "agents": sorted(related), "facts": retained,
+    return {"agents": sorted(related), "facts": retained,
             "sufficient": sufficient, "fact_groups_before": len(optional),
             "fact_groups_after": len(kept),
             "minimality": "deletion-minimal inventory/view groups; fixed plans, positions and permissions",

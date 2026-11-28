@@ -34,62 +34,8 @@ class ExperimentChecks(unittest.TestCase):
             self.assertEqual({(row['seed'], row['repeat_id']) for row in rows if row['condition'] == condition},
                              {(4, 0), (4, 1), (5, 0), (5, 1)})
 
-    def test_waiting_ablation_contains_three_declared_controls(self):
-        args = get_parser().parse_args(['--suite', 'waiting', '--conditions', 'H', '--seeds', '4'])
-        commands = [row['command'] for row in build_matrix(args)]
-        self.assertEqual({(cmd[cmd.index('--pause_mode') + 1], cmd[cmd.index('--revalidation') + 1]) for cmd in commands},
-                         {('global', 'full'), ('none', 'full'), ('local', 'incremental')})
 
-    def test_ablation_suite_removes_one_module_from_c(self):
-        args = get_parser().parse_args(['--suite', 'ablation', '--seeds', '4', '--results_dir', self.output.name])
-        rows = {row['variant']: row['command'] for row in build_matrix(args)}
-        self.assertEqual(set(rows), {'C-no-legality', 'C-no-progress', 'C-no-prestage', 'C-no-board', 'C-no-llm'})
 
-        def flag(command, name):
-            return command[command.index(name) + 1]
-
-        def settings(command):
-            return tuple(flag(command, name) for name in ('--coordination_mode', '--repair_rounds', '--scope_mode',
-                                                          '--progress_mode'))
-
-        # C itself: repair, 2 rounds, automatic legality and progress repair, model on. Without
-        # legality repair, illegal plans are only recorded (as in A) and progress repair stays.
-        self.assertEqual(settings(rows['C-no-legality']), ('diagnose', '0', 'off', 'auto'))
-        # Without progress repair the board stays on, so only one module differs from C.
-        self.assertEqual(settings(rows['C-no-progress']), ('repair', '2', 'auto', 'log'))
-        self.assertEqual(flag(rows['C-no-progress'], '--team_board'), 'on')
-        self.assertEqual((flag(rows['C-no-prestage'], '--condition'), flag(rows['C-no-prestage'], '--progress_prestage')),
-                         ('C', 'off'))
-        self.assertEqual(flag(rows['C-no-legality'], '--agent_llm'), 'on')
-        self.assertEqual((flag(rows['C-no-llm'], '--condition'), flag(rows['C-no-llm'], '--agent_llm')), ('C', 'off'))
-        self.assertTrue(rows['C-no-llm'][rows['C-no-llm'].index('--results_dir') + 1].endswith('nollm'))
-
-    def test_appendix_suite_changes_one_design_choice_per_row(self):
-        args = get_parser().parse_args(['--suite', 'appendix', '--seeds', '4', '--results_dir', self.output.name])
-        rows = {row['variant']: row['command'] for row in build_matrix(args)}
-        self.assertEqual(set(rows), {'C-no-commit', 'Hscript', 'Hscript-progress-pause', 'Hscript-no-recheck'})
-
-        def flag(command, name):
-            return command[command.index(name) + 1]
-
-        self.assertEqual((flag(rows['C-no-commit'], '--condition'), flag(rows['C-no-commit'], '--progress_commit')),
-                         ('C', 'off'))
-        base = rows['Hscript']
-        self.assertEqual((flag(base, '--reviewer'), flag(base, '--pause_mode'), flag(base, '--revalidation'),
-                          flag(base, '--evidence_mode')), ('scripted', 'local', 'incremental', 'compact'))
-        self.assertEqual((flag(base, '--condition'), flag(base, '--progress_commit'), flag(base, '--progress_pause')),
-                         ('H', 'on', 'off'))
-        changed = {'Hscript-progress-pause': ('--progress_pause', 'on'),
-                   'Hscript-no-recheck': ('--revalidation', 'none')}
-        for variant, (name, value) in changed.items():
-            with self.subTest(variant=variant):
-                command = rows[variant]
-                self.assertEqual(flag(command, name), value)
-                differing = [option for option in ('--pause_mode', '--revalidation', '--evidence_mode',
-                                                   '--reviewer', '--scope_selection', '--condition',
-                                                   '--progress_commit', '--progress_pause')
-                             if flag(command, option) != flag(base, option)]
-                self.assertEqual(differing, [name])
 
     def test_model_profiles_repeat_the_matrix_and_record_prices(self):
         args = get_parser().parse_args(['--conditions', 'A', 'B', 'C', '--seeds', '4',
@@ -158,18 +104,85 @@ class ExperimentChecks(unittest.TestCase):
         self.assertFalse(Path(failed['directory']).exists())
 
     def test_condition_presets_and_config_capture_source_without_credentials(self):
-        presets = {'A': ('diagnose', 0, 'off', 'verified', 'log'), 'B': ('repair', 2, 'auto', 'verified', 'log'),
-                   'C': ('repair', 2, 'auto', 'verified', 'auto'), 'H': ('repair', 2, 'human', 'verified', 'human')}
+        presets = {'A': ('diagnose', 0, 'off', 'log'), 'B': ('repair', 2, 'auto', 'log'),
+                   'C': ('repair', 2, 'auto', 'auto'), 'H': ('repair', 2, 'human', 'human')}
         for condition, expected in presets.items():
             args = get_arg_parser().parse_args(['--condition', condition])
             apply_condition(args)
-            self.assertEqual((args.coordination_mode, args.repair_rounds, args.scope_mode, args.review_strategy,
+            self.assertEqual((args.coordination_mode, args.repair_rounds, args.scope_mode,
                               args.progress_mode), expected)
         config = experiment_config(args, 'crafter')
         self.assertTrue(config['execution_guard'])
+        self.assertEqual(config['mechanism_version'], '2026-11-19')
         self.assertEqual(len(config['source_sha256']), 64)
         self.assertNotIn('local_config/qwen_api_key.csv', config['source_files'])
         self.assertTrue(all('KEY' not in name for name in config['models']))
+
+    def test_generated_commands_parse_with_the_current_runtime(self):
+        for environment in ('crafter', 'cube'):
+            args = get_parser().parse_args(['--environment', environment, '--seeds', '4',
+                                            '--results_dir', self.output.name])
+            for row in build_matrix(args):
+                parser = get_arg_parser()
+                if environment == 'cube':
+                    parser.add_argument('--grid_size', type=int)
+                    parser.add_argument('--block_specs')
+                parsed = parser.parse_args(row['command'][3:])
+                apply_condition(parsed)
+                self.assertEqual(parsed.condition, row['condition'])
+                self.assertEqual(parsed.scope_mode, 'human' if row['condition'] == 'H' else
+                                 'off' if row['condition'] == 'A' else 'auto')
+
+    def test_retired_conditions_and_switches_are_rejected(self):
+        from contextlib import redirect_stderr
+        import io
+        for factory in (get_arg_parser, get_parser):
+            condition_flag = '--condition' if factory is get_arg_parser else '--conditions'
+            for condition in ('A1', 'D', 'H1', 'H2'):
+                with self.subTest(parser=factory.__name__, condition=condition), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        factory().parse_args([condition_flag, condition])
+            for flag, value in (('--review_strategy', 'owner'), ('--scope_selection', 'any'),
+                                ('--review_trigger', 'stage'), ('--pause_mode', 'global'),
+                                ('--evidence_mode', 'full'), ('--revalidation', 'none'),
+                                ('--progress_pause', 'on'), ('--progress_commit', 'off'),
+                                ('--human_requests', '1'), ('--suite', 'appendix')):
+                with self.subTest(parser=factory.__name__, flag=flag), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        factory().parse_args([flag, value])
+
+    def test_current_ablation_controls_disable_only_the_declared_module(self):
+        args = get_parser().parse_args(['--suite', 'ablation', '--seeds', '4', '--repeats', '2',
+                                        '--results_dir', self.output.name])
+        rows = build_matrix(args)
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(len({row['run_id'] for row in rows}), 8)
+        expected = {
+            'C-no-legality': ('diagnose', 0, 'off', 'auto', 'on', 'on', 'on'),
+            'C-no-prestage': ('repair', 2, 'auto', 'auto', 'on', 'off', 'on'),
+            'C-no-board': ('repair', 2, 'auto', 'auto', 'off', 'on', 'on'),
+            'C-no-llm': ('repair', 2, 'auto', 'auto', 'on', 'on', 'off'),
+        }
+        self.assertEqual({row['variant'] for row in rows}, set(expected))
+        for row in rows:
+            parsed = get_arg_parser().parse_args(row['command'][3:])
+            apply_condition(parsed)
+            actual = (parsed.coordination_mode, parsed.repair_rounds, parsed.scope_mode, parsed.progress_mode,
+                      parsed.team_board, parsed.progress_prestage, parsed.agent_llm)
+            self.assertEqual(actual, expected[row['variant']])
+            self.assertTrue(parsed.no_plot)
+            self.assertEqual(parsed.reviewer, 'human')
+
+    def test_current_ablation_is_crafter_only_and_retired_sweeps_stay_rejected(self):
+        from contextlib import redirect_stderr
+        import io
+        args = get_parser().parse_args(['--suite', 'ablation', '--environment', 'cube'])
+        with self.assertRaisesRegex(ValueError, 'Crafter-only'):
+            build_matrix(args)
+        for suite in ('appendix', 'capacity', 'evidence', 'waiting'):
+            with self.subTest(suite=suite), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    get_parser().parse_args(['--suite', suite])
 
     def test_export_preserves_failures_and_distinguishes_human_from_scripted(self):
         write_json(self.directory / 'config.json', {'condition': 'H', 'reviewer': 'scripted', 'seed': 4,
@@ -209,10 +222,9 @@ class ExperimentChecks(unittest.TestCase):
         self.assertEqual(restored[0]['semantic'].tolist(), fixture.observations()[0]['semantic'].tolist())
         row = assess_snapshot({'step': 0, 'environment': 'crafter', 'plans': [asdict(p) for p in plans],
                                'snapshot': snapshot}, 2)
-        self.assertEqual(len(row['independent']['claimed_targets']), 2)
-        self.assertFalse(row['independent']['jointly_valid_within_capacity'])
-        self.assertTrue(row['strategies']['verified']['has_witness'])
-        self.assertEqual(row['strategies']['verified']['target_coverage'], 1)
+        self.assertTrue(row['has_witness'])
+        self.assertEqual(row['joint_status'], 'repairable')
+        self.assertEqual(row['target_coverage'], 1)
 
 
 if __name__ == '__main__':

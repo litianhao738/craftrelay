@@ -89,7 +89,7 @@ class ModelProfileChecks(unittest.TestCase):
 
     def test_committed_profiles_cover_the_five_table_three_vendors(self):
         settings = load_profiles()
-        self.assertEqual(set(settings["profiles"]), {"qwen", "deepseek", "kimi", "glm", "gpt"})
+        self.assertLessEqual({"qwen", "deepseek", "kimi", "glm", "gpt"}, set(settings["profiles"]))
         for name, profile in settings["profiles"].items():
             with self.subTest(profile=name):
                 self.assertIn(profile["provider"], ("qwen", "compatible"))

@@ -153,7 +153,7 @@ class CubeChecks(unittest.TestCase):
 
     def test_human_runner_waits_locally_then_applies_joint_plan(self):
         # Both pushes of the block concern the same face; no cooldown so both are asked.
-        controller = self.controller(mode='human', pause_mode='local', review_cooldown=0)
+        controller = self.controller(mode='human', review_cooldown=0)
         reviewer = ScriptedReviewer(delay_steps=1)
         simulation = CubeSimulation(self.env, self.agents, controller, 7, repair_rounds=0,
                                     planner=self.scripted_planner, review_step_seconds=0, reviewer=reviewer)

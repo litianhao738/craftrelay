@@ -9,8 +9,8 @@ Two decentralised-coordination ideas, kept as information only:
   each, and how long the team has gone without a new milestone.
 
 The board holds no whole-map knowledge and gives no orders: everything on it is what
-some agent already observes or intends, and each agent still plans for itself. The DAMCS
-base passes each agent only the previous agent's goal (a chain); the board broadcasts
+some agent already observes or intends, and each agent still plans for itself. The baseline planner
+passes each agent only the previous agent's goal (a chain); the board broadcasts
 every agent's status to everyone. It is stateless, so checkpoints need nothing extra.
 """
 

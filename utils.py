@@ -323,8 +323,7 @@ class AgentThinkingProcessor:
     def process_agent_thinking_parallel(
             agents, agents_contexts, info, coordination_mode="repair",
             max_repair_rounds=2, coordination_log=None,
-            scope_mode="suggest", scope_max_agents=None, intervention=None, execution_guard=None,
-            scope_selection="minimal"):
+            scope_mode="off", scope_max_agents=None, intervention=None, execution_guard=None):
         """Run all AI agents' AgentScope replies concurrently, but skip HumanAgents"""
         agents_responses = []
         
@@ -371,7 +370,7 @@ class AgentThinkingProcessor:
                 execution_guard=execution_guard,
             ))
             scope_analysis = None
-            if scope_mode in ("suggest", "auto", "human") and coordination_mode == "repair" \
+            if scope_mode in ("auto", "human") and coordination_mode == "repair" \
                     and (intervention is None or intervention.pending is None):
                 scope_analysis = generate_scope_candidates(
                     [Plan(**plan) for plan in history[-1]["plans"]], observations,
@@ -379,13 +378,10 @@ class AgentThinkingProcessor:
                     # Agents running a locked progress task keep their plans.
                     editable_agents={agent.id for agent in ai_agents
                                      if getattr(agent, "progress_task", None) is None},
-                    selection=scope_selection,
                 )
-                for response in agents_responses:
-                    response["scope_suggestion"] = scope_analysis["selected"]
                 if scope_analysis["selected"] is not None:
                     selected = scope_analysis["selected"]
-                    print(f"Repair scope suggestion: edit agents {selected['edited_agents']}; "
+                    print(f"Verified repair scope: edit agents {selected['edited_agents']}; "
                           f"covers {list(selected['covered_targets'])}")
             if intervention is not None:
                 agents_responses = intervention.process(agents, observations, agents_responses, scope_analysis)
@@ -627,16 +623,13 @@ def get_arg_parser():
                         default='repair', help='Cooperation checks and targeted repair (default: repair).')
     parser.add_argument('--repair_rounds', type=int, choices=[0, 1, 2], default=2,
                         help='Maximum targeted replanning rounds per planning cycle (default: 2).')
-    parser.add_argument('--scope_mode', choices=['off', 'suggest', 'auto', 'human'], default='suggest',
-                        help='Record finite-domain repair scope suggestions in repair mode (default: suggest).')
+    parser.add_argument('--scope_mode', choices=['off', 'auto', 'human'], default='auto',
+                        help='Verified legality repair: off, automatic or human review (default: auto).')
     parser.add_argument('--scope_max_agents', type=positive_int, default=None,
                         help='Cap on AI agents a repair search may change. Default: no cap; the search '
                              'deepens by agent count and keeps the smallest scope that covers the most targets.')
     parser.add_argument('--review_max_agents', type=positive_int, default=2,
                         help='Most agents one human review may open; larger repairs skip review (default: 2).')
-    parser.add_argument('--scope_selection', choices=['minimal', 'any'], default='minimal',
-                        help="How a repair is chosen: 'minimal' covers the most targets with the fewest "
-                             "agents; 'any' is the ablation that picks any verified repair (default: minimal).")
     parser.add_argument('--reviewer_id', default='',
                         help='Who reviewed this episode; recorded in config.json for the human study.')
     parser.add_argument('--checkpoint_every', type=int, default=5,
@@ -645,30 +638,23 @@ def get_arg_parser():
     parser.add_argument('--resume', action='store_true', default=False,
                         help='Crafter: continue from <results_dir>/checkpoint.pkl if present; refused when '
                              'the code changed since the checkpoint was written.')
-    parser.add_argument('--condition', choices=['custom', *CONDITIONS], default='custom',
-                        help='A: DAMCS base; B: legality repair (replanning, repair scope S as a fallback), '
+    parser.add_argument('--condition', choices=['custom', *CONDITIONS], default='C',
+                        help='A: baseline planning; B: legality repair (replanning, repair scope S as a fallback), '
                              'progress problems recorded only; C: also repairs progress problems '
                              'automatically; H: C with human review at critical moments.')
     parser.add_argument('--progress_mode', choices=list(PROGRESS_MODES), default='off',
                         help="Progress problems (all plans legal, next team milestone clearly slow): 'off', "
                              "'log' (record only), 'auto' (apply the best option), 'human' (ask at critical "
                              "moments). Set by --condition unless it is custom.")
-    parser.add_argument('--progress_commit', choices=['on', 'off'], default='on',
-                        help="'on' locks multi-step progress assignments until done; 'off' is the ablation "
-                             "that only writes them into the agents' context (default: on).")
     parser.add_argument('--team_board', choices=['auto', 'on', 'off'], default='auto',
                         help="Crafter: show every agent the shared team board (each agent's own status and "
                              "the team's progress). 'auto' (default) turns it on with progress repair "
                              "(conditions C and H) and off otherwise.")
     parser.add_argument('--progress_prestage', choices=['on', 'off'], default='on',
                         help="With progress repair: send a free agent ahead to a far material whose tool is "
-                             "about to be made (default: on); 'off' is the ablation.")
-    parser.add_argument('--progress_pause', choices=['off', 'on'], default='off',
-                        help="'off': nobody waits during a progress review, and the chosen option is "
-                             "rechecked when the reply arrives (default); 'on' is the ablation that holds "
-                             "the agents of the listed options, following --pause_mode.")
+                             "about to be made (default: on); 'off' disables it for ablation or debugging.")
     parser.add_argument('--agent_llm', choices=['on', 'off'], default='on',
-                        help="'off' is the table-2 control 'mechanisms only': every agent gives an idle "
+                        help="'off' is an offline mechanism check: every agent gives an idle "
                              "plan and no model is called (no chat, no embeddings); only the repair "
                              "mechanisms act (default: on).")
     parser.add_argument('--slow_margin', type=positive_int, default=None,
@@ -676,12 +662,10 @@ def get_arg_parser():
                              'Default: 3%% of --step_num, at least 2 (10 of 350).')
     parser.add_argument('--seed', type=int, default=4)
     parser.add_argument('--repeat_id', type=int, default=0)
-    parser.add_argument('--human_requests', type=int, default=None,
-                        help='Optional cap on review requests per episode. Default: no cap.')
-    parser.add_argument('--review_trigger', choices=['signals', 'stage', 'all'], default='signals',
+    parser.add_argument('--review_trigger', choices=['signals', 'all'], default='signals',
                         help="When to ask a person. 'signals' (default): the automatic repair must choose whom "
-                             "to divert, cannot verify a repair, or the team has stalled. 'stage': the "
-                             "environment's fixed list of critical problems. 'all': every problem (practice).")
+                             "to divert, cannot verify a repair, or the team has stalled. "
+                             "'all': every problem (practice).")
     parser.add_argument('--review_cooldown', type=int, default=10,
                         help='Steps before the same problem may be asked about again (default: 10).')
     parser.add_argument('--stall_fraction', type=float, default=0.1,
@@ -689,12 +673,6 @@ def get_arg_parser():
                              'counts as critical (default: 0.1, i.e. 35 of 350 steps, 3 of 30).')
     parser.add_argument('--stall_steps', type=int, default=None,
                         help='Fixed number of steps for the stall signal; overrides --stall_fraction.')
-    parser.add_argument('--review_strategy', choices=['verified', 'owner'], default='verified',
-                        help="Which agents a review opens: 'verified' repair scope (H2) or problem 'owner' (H1).")
-    parser.add_argument('--pause_mode', choices=['global', 'local', 'none'], default='global')
-    parser.add_argument('--evidence_mode', choices=['compact', 'full'], default='compact')
-    parser.add_argument('--revalidation', choices=['incremental', 'full', 'none'], default='incremental',
-                        help="Check before committing a reviewed edit; 'none' is the ablation that skips it.")
     parser.add_argument('--review_timeout', type=float, default=120)
     parser.add_argument('--review_step_seconds', type=float, default=1)
     parser.add_argument('--review_port', type=int, default=8765)

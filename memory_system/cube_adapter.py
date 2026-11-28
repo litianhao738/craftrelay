@@ -8,9 +8,7 @@ from time import perf_counter
 from third_party.coop2_cube.env.env import Block, CoopBlockPush
 from .coordination import Plan
 from .progress_cube import CubeProgress, block_of, cube_state, cube_task_plans, delivered
-from .repair_scopes import (
-    SCOPE_SELECTIONS, RepairTarget, ScopeCandidate, ScopeSearch, select_any_repair, select_repair_scope,
-)
+from .repair_scopes import RepairTarget, ScopeCandidate, ScopeSearch, select_repair_scope
 
 
 OPERATIONS = ('noop', 'move_up', 'move_down', 'move_left', 'move_right')
@@ -45,12 +43,6 @@ class CubeAdapter:
     name = 'cube'
 
     @staticmethod
-    def critical(target):
-        # Fixed stage rule (``--review_trigger stage``): every failed push counts,
-        # since an episode has only a few blocks and each delivery is scored.
-        return True
-
-    @staticmethod
     def progress(info):
         """Team progress for the stall signal: the team score."""
         return next(iter(info.values() if isinstance(info, dict) else info))['cube']['team_score']
@@ -58,10 +50,6 @@ class CubeAdapter:
     # Progress problems (legal but slow plans); see progress_cube.
     task_plans = staticmethod(cube_task_plans)
     milestone_reached = staticmethod(delivered)
-
-    @staticmethod
-    def milestone_target(milestone):
-        return {'kind': 'push', 'subject': milestone}
 
     @staticmethod
     def exact_effect(option, before, after):
@@ -114,9 +102,7 @@ class CubeAdapter:
                                         f'{block.id}:{direction}', True, {'participants': block.weight}, related))
         return targets
 
-    def generate(self, plans, observations, max_scope_agents=None, editable_agents=None, selection='minimal'):
-        if selection not in SCOPE_SELECTIONS:
-            raise ValueError(f'selection must be one of {SCOPE_SELECTIONS}')
+    def generate(self, plans, observations, max_scope_agents=None, editable_agents=None):
         started = perf_counter()
         targets = self.targets(plans, observations)
         editable = set(observations) if editable_agents is None else set(editable_agents)
@@ -129,8 +115,7 @@ class CubeAdapter:
         all_targets = {target.target_id for target in targets}
 
         def covered_all():
-            return selection == 'minimal' and any(
-                set(result.covered_targets) >= all_targets for result in candidates.values())
+            return any(set(result.covered_targets) >= all_targets for result in candidates.values())
 
         for scope in (scope for level in search.levels(covered_all) for scope in level) if targets else []:
             scopes.append(scope)
@@ -149,8 +134,7 @@ class CubeAdapter:
             set(other.changed_fields) < set(candidate.changed_fields)
             and set(other.covered_targets) >= set(candidate.covered_targets) for other in values
         )]
-        selected = select_repair_scope(minimal, targets, max_scope_agents) if selection == 'minimal' \
-            else select_any_repair(values, targets)
+        selected = select_repair_scope(minimal, targets, max_scope_agents)
         summaries = [{'agents': scope, 'status': 'repairable' if any(
             'repairable' in results for subset, results in exact.items() if set(subset) <= set(scope)
         ) else 'infeasible'} for scope in scopes] if targets else []
@@ -158,7 +142,7 @@ class CubeAdapter:
                 'domains': {key: [asdict(plan) for plan in domain] for key, domain in domains.items()},
                 'candidates': [candidate.to_dict() for candidate in minimal], 'scope_results': summaries,
                 'selected': selected.to_dict() if selected else None, 'horizon': 1,
-                **search.report(), 'selection': selection, 'assignments_evaluated': count,
+                **search.report(), 'assignments_evaluated': count,
                 'status': 'repairable' if selected else 'infeasible' if targets else 'no_targets',
                 'elapsed_seconds': perf_counter() - started}
 
@@ -212,10 +196,10 @@ class CubeAdapter:
         facts.update({f'agent:{plan.agent_id}': asdict(plan) for plan in plans if plan.agent_id in agents})
         return facts
 
-    def evidence(self, plans, observations, targets, edits, domains, expected, mode='compact'):
+    def evidence(self, plans, observations, targets, edits, domains, expected):
         related = self.dependencies(plans, observations, edits, targets)
         result = self.verify(plans, observations, targets, edits, domains)
-        return {'mode': mode, 'agents': sorted(related), 'facts': self.facts(plans, observations, related),
+        return {'agents': sorted(related), 'facts': self.facts(plans, observations, related),
                 'sufficient': result.status == 'repairable' and set(expected) <= set(result.covered_targets),
                 'fact_groups_before': 1, 'fact_groups_after': 1,
                 'minimality': 'Complete observed board retained as one transition-model fact group.',

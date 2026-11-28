@@ -35,22 +35,19 @@ def response_plans(agents, responses):
     return plans
 
 
-def choose_review_scope(analysis, strategy, capacity):
-    """Agents a reviewer may edit; ``capacity`` caps what one person is asked to read."""
-    if strategy == "verified":
-        selected = analysis["selected"]
-        # A review view may widen the scope to verified alternatives (or to an unverifiable
-        # scope); otherwise the selected repair. The search has no cap; a minimal repair
-        # larger than the review cap is not sent.
-        agents = analysis.get("review_agents") or (selected["edited_agents"] if selected else [])
-        return list(agents) if agents and len(agents) <= capacity else []
-    if strategy == "owner":
-        counts = Counter(target["agent_id"] for target in analysis["targets"])
-        return sorted(counts, key=lambda agent_id: (-counts[agent_id], agent_id))[:capacity]
-    raise ValueError(f"Unknown review strategy '{strategy}'; use 'verified' or 'owner'.")
+def choose_review_scope(analysis, capacity):
+    """Agents a reviewer may edit; ``capacity`` caps what one person is asked to read.
+
+    A review view may widen the scope to verified alternatives (or to an unverifiable
+    scope); otherwise the selected repair. The search has no cap; a minimal repair
+    larger than the review cap is not sent.
+    """
+    selected = analysis["selected"]
+    agents = analysis.get("review_agents") or (selected["edited_agents"] if selected else [])
+    return list(agents) if agents and len(agents) <= capacity else []
 
 
-REVIEW_TRIGGERS = ("signals", "stage", "all")
+REVIEW_TRIGGERS = ("signals", "all")
 # Steps without team progress that count as stalled, as a share of the episode length.
 DEFAULT_STALL_FRACTION = 0.1
 # Used only when the episode length is unknown.
@@ -66,7 +63,7 @@ def stall_window(stall_steps, stall_fraction, step_limit):
     return FALLBACK_STALL_STEPS
 
 # Progress problems (legal plans, clearly slow team milestone). ``off``: not checked;
-# ``log``: checked and recorded only (conditions A, B); ``auto``: the first option is
+# ``log``: checked and recorded only (conditions A and B); ``auto``: the first option is
 # applied (C); ``human``: a person chooses at critical moments, otherwise as ``auto`` (H).
 PROGRESS_MODES = ("off", "log", "auto", "human")
 # "Clearly slow" by default: this share of the episode length (10 of 350 steps), at least 2.
@@ -114,22 +111,22 @@ def may_vouch(baseline, result):
 
 
 class InterventionController:
-    def __init__(self, output_dir, mode="suggest", strategy="verified", capacity=2,
-                 request_budget=None, timeout=120, pause_mode="global", evidence_mode="compact",
-                 clock=time.monotonic, revalidation="incremental", environment="crafter",
-                 search_agents=None, selection="minimal", review_trigger="signals", review_cooldown=10,
+    def __init__(self, output_dir, mode="off", capacity=2, timeout=120,
+                 clock=time.monotonic, environment="crafter",
+                 search_agents=None, review_trigger="signals", review_cooldown=10,
                  stall_steps=None, stall_fraction=DEFAULT_STALL_FRACTION, step_limit=None,
-                 progress_mode="off", progress_commit=True, slow_margin=None, progress_pause=False,
+                 progress_mode="off", slow_margin=None,
                  progress_prestage=True):
-        """``capacity``: most agents one review may open. ``search_agents``: cap on the
+        """``mode``: legality repair by scope S, ``off``, ``auto`` (B, C) or ``human`` (H).
+        ``capacity``: most agents one review may open. ``search_agents``: cap on the
         automatic repair search (None searches the smallest sufficient scope, uncapped).
-        ``selection``: ``minimal`` or the ``any`` ablation. ``revalidation``:
-        ``incremental``, ``full``, or the ``none`` ablation, which commits a reviewed
-        edit without rechecking the current state (the check still runs, only to log
-        whether it would have failed).
+        Reviewed edits are always checked against the current state, reusing an
+        unchanged sufficient certificate when possible.
 
-        Human review has no request budget by default (``request_budget=None``) and asks
-        only at critical moments. ``review_trigger`` decides which:
+        A legality review shows the verified options and the deletion-minimal evidence,
+        and holds the agents it may edit plus those whose verified work depends on them
+        until the reply. Human review has no request budget and asks only at critical
+        moments. ``review_trigger`` decides which:
 
         - ``"signals"`` (default, environment-independent): a problem is critical when
           (1) ``choice``: verified repairs exist that change different agents, so someone
@@ -139,16 +136,14 @@ class InterventionController:
           ``stall_fraction`` of the episode's ``step_limit`` (10%: 35 of 350 Crafter
           steps, 3 of 30 CUBE steps), so the rule scales with episode length; an
           explicit ``stall_steps`` overrides it.
-        - ``"stage"``: the adapter's fixed list of critical problems.
-        - ``"all"``: every problem (practice episodes).
+        - ``"all"``: every problem (practice episodes and tests).
 
         ``review_cooldown``: steps before the same problem may be asked again after a
         request about it, so one stuck problem does not ask every step.
 
         Progress problems are plans that are all legal while the team's next milestone
         is clearly slow (see ``progress_repair``). ``progress_mode`` is one of
-        ``PROGRESS_MODES``. ``progress_commit=False`` is the ablation that only writes
-        multi-step assignments into the agents' context instead of locking them.
+        ``PROGRESS_MODES``. Multi-step assignments are locked until completion or release.
         ``slow_margin``: steps an option must save to count; by default 3% of
         ``step_limit`` (at least 2). The ``stalled`` signal works the same way for a
         progress problem, but ``choice`` is narrower: the two best options change
@@ -160,8 +155,7 @@ class InterventionController:
         the other milestones' progress problems get the automatic repair, and the chosen
         option is recomputed on the state when the reply arrives (a stale option falls
         back to the automatic choice). A review whose milestone is reached in the
-        meantime closes on its own. ``progress_pause=True`` is the ablation that holds
-        the agents of the listed options, following ``pause_mode``.
+        meantime closes on its own.
 
         ``progress_prestage`` (with ``auto`` or ``human`` progress repair): send a free
         agent ahead to a far material whose tool is about to be made, as a locked task
@@ -172,8 +166,8 @@ class InterventionController:
 
         Goals stated by locked agents are left out of every analysis: such an agent does
         not plan for itself, so its last stated goal is stale."""
-        if revalidation not in ("incremental", "full", "none"):
-            raise ValueError("revalidation must be 'incremental', 'full' or 'none'")
+        if mode not in ("off", "auto", "human"):
+            raise ValueError("mode must be 'off', 'auto' or 'human'")
         if review_trigger not in REVIEW_TRIGGERS:
             raise ValueError(f"review_trigger must be one of {REVIEW_TRIGGERS}")
         if progress_mode not in PROGRESS_MODES:
@@ -182,17 +176,15 @@ class InterventionController:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.review_dir = self.output_dir / "reviews"
         self.review_dir.mkdir(exist_ok=True)
-        self.mode, self.strategy, self.capacity = mode, strategy, capacity
-        self.search_agents, self.selection = search_agents, selection
-        self.request_budget, self.timeout = request_budget, timeout
+        self.mode, self.capacity, self.timeout = mode, capacity, timeout
+        self.search_agents = search_agents
         self.review_trigger, self.review_cooldown = review_trigger, review_cooldown
         self.stall_fraction, self.step_limit = stall_fraction, step_limit
         self.stall_steps = stall_window(stall_steps, stall_fraction, step_limit)
         self.last_asked = {}
         # Team progress and the last step it grew, for the stall signal.
         self.progress, self.last_progress_step = None, 0
-        self.pause_mode, self.evidence_mode, self.clock = pause_mode, evidence_mode, clock
-        self.revalidation = revalidation
+        self.clock = clock
         self.adapter = get_review_adapter(environment)
         self.validation_counts = Counter()
         self.validation_seconds = 0.0
@@ -207,8 +199,7 @@ class InterventionController:
         self.paused_agent_steps = 0
         self.requests_by_kind = Counter()
         # Progress repair state.
-        self.progress_mode, self.progress_commit = progress_mode, progress_commit
-        self.progress_pause, self.progress_prestage = progress_pause, progress_prestage
+        self.progress_mode, self.progress_prestage = progress_mode, progress_prestage
         self.prestage_releases = Counter()
         # milestone -> prestage task that just ended because its tool was made (this step only)
         self.prestage_ready = {}
@@ -250,19 +241,13 @@ class InterventionController:
 
     def _pause(self, agents, plans, observations):
         request = self.pending
-        targets = request.get("targets", [])
-        if request.get("kind") == "progress" and not self.progress_pause:
+        if request.get("kind") == "progress":
             request["paused"] = set()
-        elif self.pause_mode == "global":
-            request["paused"] = {agent.id for agent in agents}
-        elif self.pause_mode == "local" and request.get("kind") == "progress":
-            # The agents the listed options would change or lock.
-            request["paused"] = set(request["scope"])
-        elif self.pause_mode == "local":
-            request["paused"] |= self.adapter.dependencies(plans, observations, request["proposal"], targets)
-            request["paused"].update(request["scope"])
         else:
-            request["paused"] = set()
+            # The agents the review may edit, and those whose verified work depends on them.
+            request["paused"] |= self.adapter.dependencies(plans, observations, request["proposal"],
+                                                           request.get("targets", []))
+            request["paused"].update(request["scope"])
         for agent in agents:
             agent.review_paused = agent.id in request["paused"]
 
@@ -277,37 +262,25 @@ class InterventionController:
         step = agents[0].step
         started = time.perf_counter()
         expected = {target.target_id for target in targets}
-        unchecked = self.revalidation == 'none' and source == 'human'
-        if unchecked:
-            # Ablation: commit the reviewed edit as is. The check below is only
-            # logged, so the table can count stale edits that went through.
-            shadow = self.adapter.verify(plans, observations, targets, edits, domains)
-            would_fail = shadow.status != "repairable" or not expected <= set(shadow.covered_targets)
-            self.validation_counts['unchecked'] += 1
-            self.validation_counts['unchecked_would_fail'] += int(would_fail)
-        elif already_verified:
+        if already_verified:
             verification = self.pending['certificate']
             self.validation_counts['reused'] += 1
-        elif self.revalidation == 'incremental':
+        else:
             related = self.adapter.dependencies(plans, observations, edits, targets)
             verification = self.adapter.verify(plans, observations, targets, edits, domains, protected_agents=related)
             self.validation_counts['related_checks'] += 1
-        else:
-            verification = self.adapter.verify(plans, observations, targets, edits, domains)
-            self.validation_counts['full_checks'] += 1
         vouched = False
-        if not unchecked:
-            self.validation_seconds += time.perf_counter() - started
-            if accept_unknown and source == "human" and verification.status == "unknown":
-                baseline = self.adapter.verify(plans, observations, targets, [], domains)
-                vouched = may_vouch(baseline, verification)
-            if not vouched and (verification.status != "repairable"
-                                or not expected <= set(verification.covered_targets)):
-                self.event("commit_rejected", step, request_id=request_id, source=source,
-                           reasons=verification.reasons, target_results=verification.target_results)
-                return False
-            if vouched:
-                self.validation_counts['human_vouched'] += 1
+        self.validation_seconds += time.perf_counter() - started
+        if accept_unknown and source == "human" and verification.status == "unknown":
+            baseline = self.adapter.verify(plans, observations, targets, [], domains)
+            vouched = may_vouch(baseline, verification)
+        if not vouched and (verification.status != "repairable"
+                            or not expected <= set(verification.covered_targets)):
+            self.event("commit_rejected", step, request_id=request_id, source=source,
+                       reasons=verification.reasons, target_results=verification.target_results)
+            return False
+        if vouched:
+            self.validation_counts['human_vouched'] += 1
         self.commit_count += 1
         commit_id = f"commit_{self.commit_count:04d}"
         by_id = {response["id"]: response for response in responses}
@@ -327,14 +300,12 @@ class InterventionController:
         self.event("plan_applied", step, commit_id=commit_id, request_id=request_id, source=source,
                    edits=[asdict(edit) for edit in edits], targets=[asdict(target) for target in targets],
                    edited_agents=sorted({edit.agent_id for edit in edits}), interrupted_agents=interrupted,
-                   certificate_unchanged=already_verified, unchecked=unchecked, human_vouched=vouched,
-                   **({"would_fail_check": would_fail} if unchecked else {}))
+                   certificate_unchanged=already_verified, human_vouched=vouched)
         return True
 
     def _auto(self, agents, observations, responses, plans, analysis=None):
         if analysis is None:
             analysis = self.adapter.generate(plans, observations, max_scope_agents=self.search_agents,
-                                             selection=self.selection,
                                              editable_agents={agent.id for agent in agents
                                                               if not getattr(agent, "is_human", False)
                                                               and agent.id not in self.tasks})
@@ -402,8 +373,6 @@ class InterventionController:
         """Why ``target`` deserves a person now; an empty list means it does not."""
         if self.review_trigger == "all":
             return ["all"]
-        if self.review_trigger == "stage":
-            return ["stage"] if self.adapter.critical(target) else []
         found = []
         covering = [candidate for candidate in analysis["candidates"]
                     if target["target_id"] in candidate["covered_targets"]]
@@ -418,7 +387,7 @@ class InterventionController:
     def _request(self, agents, observations, responses, plans, analysis):
         """Issue one review request; return None, or the reason no request was sent."""
         started = time.perf_counter()
-        scope = choose_review_scope(analysis, self.strategy, self.capacity)
+        scope = choose_review_scope(analysis, self.capacity)
         if not scope:
             selected = analysis["selected"]
             if selected and len(selected["edited_agents"]) > self.capacity:
@@ -441,7 +410,7 @@ class InterventionController:
         targets = [RepairTarget(**target) for target in analysis["targets"] if target["target_id"] in goals]
         edits = [Plan(**edit) for edit in proposal["edits"]] if proposal else []
         domains = {int(key): tuple(Plan(**plan) for plan in values) for key, values in analysis["domains"].items()}
-        if self.strategy == "verified" and candidates:
+        if candidates:
             # Fields any verified repair inside the scope changes, so alternatives stay selectable.
             changed = {agent_id: set() for agent_id in scope}
             for candidate in candidates:
@@ -456,8 +425,7 @@ class InterventionController:
                                   if all(getattr(option, field) == getattr(original[agent_id], field)
                                          for field in PLAN_FIELDS if field not in allowed_fields.get(agent_id, ())))
                    for agent_id, options in domains.items() if agent_id in scope}
-        evidence = self.adapter.evidence(plans, observations, targets, edits, domains,
-                                        goals, self.evidence_mode)
+        evidence = self.adapter.evidence(plans, observations, targets, edits, domains, goals)
         signature = json.dumps({"goals": goals, "facts": evidence["facts"]}, sort_keys=True)
         if signature == self.last_request_key:
             return "no_new_review_scope"
@@ -469,18 +437,16 @@ class InterventionController:
         request_id = f"review_{self.issued:04d}"
         step = agents[0].step
         document = {
-            "request_id": request_id, "step": step, "strategy": self.strategy,
-            "environment": self.adapter.name,
+            "request_id": request_id, "step": step, "environment": self.adapter.name,
             "edit_agents": scope, "allowed_fields": allowed_fields,
             "plans": [asdict(plan) for plan in plans], "targets": [asdict(target) for target in targets],
             "proposal": [asdict(edit) for edit in edits],
             "domains": {agent_id: [asdict(option) for option in options] for agent_id, options in domains.items()},
             "evidence": evidence, "snapshot": self.adapter.snapshot(observations),
-            "remaining_requests": None if self.request_budget is None else self.request_budget - self.issued,
             "timeout_seconds": self.timeout,
             # Wall-clock issue time, so the review page can show the time left.
             "issued_at": time.time(),
-            # Why each problem was worth asking about: choice, unknown, stalled (or stage, all).
+            # Why each problem was worth asking about: choice, unknown, stalled (or all).
             "trigger_signals": analysis.get("signals", {}),
             # Facts are missing and nothing could be verified: the reviewer's judgement may
             # stand in for the check (an edit known to fail is still rejected).
@@ -499,7 +465,7 @@ class InterventionController:
         write_json(self.review_dir / f"{request_id}.json", document)
         self.review_preparation_seconds += time.perf_counter() - started
         self.event("review_requested", step, request_id=request_id, scope=scope,
-                   pause_agents=document["pause_agents"], remaining_requests=document["remaining_requests"],
+                   pause_agents=document["pause_agents"],
                    evidence_groups=evidence["fact_groups_after"], trigger_signals=document["trigger_signals"])
         return None
 
@@ -533,12 +499,11 @@ class InterventionController:
                 getattr(edit, field) == getattr(original[edit.agent_id], field)
                 for field in PLAN_FIELDS if field not in pending["allowed_fields"][edit.agent_id]
             ) for edit in edits)
-            # The 'none' ablation skips every check of the current state, including this one.
-            versions_match = self.revalidation == 'none' or all(
+            versions_match = all(
                 current[agent_id] == original[agent_id] for agent_id in pending["scope"])
             if permission and versions_match:
                 related = self.adapter.dependencies(plans, observations, edits, pending['targets'])
-                reusable = (self.revalidation == 'incremental' and not changes
+                reusable = (not changes
                             and edits == pending['proposal'] and pending['evidence']['sufficient']
                             and related <= set(pending['evidence']['agents']))
                 accepted = self._commit(agents, observations, responses, plans, pending["targets"], edits,
@@ -582,8 +547,7 @@ class InterventionController:
         elif self.mode == "auto":
             self._auto(agents, observations, responses, plans, analysis)
         elif self.mode == "human" and analysis is not None and analysis["targets"]:
-            exhausted = self.request_budget is not None and self.issued >= self.request_budget
-            view, skipped = (None, 'budget_exhausted') if exhausted else self._review_view(analysis, agents[0].step)
+            view, skipped = self._review_view(analysis, agents[0].step)
             if not skipped:
                 skipped = self._request(agents, observations, responses, plans, view)
             if skipped:
@@ -604,7 +568,7 @@ class InterventionController:
 
     def _progress_review_open(self):
         """A progress review is waiting for its reply and the team keeps working."""
-        return self.pending is not None and self.pending.get("kind") == "progress" and not self.progress_pause
+        return self.pending is not None and self.pending.get("kind") == "progress"
 
     # Progress repair -------------------------------------------------------------
 
@@ -772,8 +736,6 @@ class InterventionController:
     def _progress_signals(self, problem, options, step):
         if self.review_trigger == "all":
             return ["all"]
-        if self.review_trigger == "stage":
-            return ["stage"] if self.adapter.critical(self.adapter.milestone_target(problem["milestone"])) else []
         found = []
         if len(options) >= 2:
             # Only a close call: the two best options divert different agents and the
@@ -789,8 +751,6 @@ class InterventionController:
     def _progress_request(self, agents, observations, plans, problem, options):
         """Ask a person to choose among the options; return None, or why nobody was asked."""
         step = agents[0].step
-        if self.request_budget is not None and self.issued >= self.request_budget:
-            return "budget_exhausted"
         signals = self._progress_signals(problem, options, step)
         if not signals:
             return "not_critical"
@@ -806,7 +766,6 @@ class InterventionController:
             "problem_type": problem["type"], "now_estimate": problem["now_estimate"],
             "now_agents": problem["now_agents"], "options": options, "recommended": options[0]["option_id"],
             "edit_agents": scope, "trigger_signals": {problem["problem_id"]: signals},
-            "remaining_requests": None if self.request_budget is None else self.request_budget - self.issued,
             "timeout_seconds": self.timeout, "issued_at": time.time(),
         }
         self.pending = {"kind": "progress", "id": request_id, "step": step, "scope": scope, "paused": set(),
@@ -817,7 +776,7 @@ class InterventionController:
         document["pause_agents"] = sorted(self.pending["paused"])
         write_json(self.review_dir / f"{request_id}.json", document)
         self.event("review_requested", step, request_id=request_id, review_kind="progress", scope=scope,
-                   pause_agents=document["pause_agents"], remaining_requests=document["remaining_requests"],
+                   pause_agents=document["pause_agents"],
                    trigger_signals=document["trigger_signals"], milestone=problem["milestone"],
                    options=len(options))
         return None
@@ -896,7 +855,7 @@ class InterventionController:
         step = agents[0].step
         replies = {reply["id"]: reply for reply in responses}
         label = f"progress-{source}"
-        locked = bool(self.progress_commit and option.get("tasks"))
+        locked = bool(option.get("tasks"))
         self.progress_counts["commits"] += 1
         self.progress_templates[option["template"]] += 1
         self.progress_sources[source] += 1
@@ -919,7 +878,6 @@ class InterventionController:
         elif option.get("first_plans"):
             for key, data in option["first_plans"].items():
                 self._override(replies, agents, int(key), Plan(**data), label, request_id)
-        # Without locking (ablation), a multi-step assignment reaches the agents only as a note.
         note = f"Team assignment ({label}): {option_en(option)}."
         for agent_id in sorted(option_agents(option)):
             notes = getattr(agents[agent_id], "intervention_notes", None)
@@ -991,13 +949,12 @@ class InterventionController:
             write_json(self.review_dir / f"{self.pending['id']}.status.json", {"status": "episode_ended"})
             self.event("review_resolved", step, request_id=self.pending["id"], status="episode_ended")
             self.pending = None
-        summary = {"total_steps": step, "requests_issued": self.issued, "request_budget": self.request_budget,
+        summary = {"total_steps": step, "requests_issued": self.issued,
                    "human_seconds": self.human_seconds, "commits": self.commit_count,
                    "outcomes": self.outcomes, "paused_agent_steps": self.paused_agent_steps,
                    "task_success": self.adapter.success(info),
-                   "termination_reason": reason, "mode": self.mode, "strategy": self.strategy,
-                   "pause_mode": self.pause_mode, "evidence_mode": self.evidence_mode,
-                   "revalidation": self.revalidation, "environment": self.adapter.name,
+                   "termination_reason": reason, "mode": self.mode,
+                   "environment": self.adapter.name,
                    "review_trigger": self.review_trigger, "review_cooldown": self.review_cooldown,
                    "stall_steps": self.stall_steps, "stall_fraction": self.stall_fraction,
                    "step_limit": self.step_limit}
@@ -1010,8 +967,7 @@ class InterventionController:
         counts = self.progress_counts
         summary.update({
             "requests_legal": self.requests_by_kind["legal"], "requests_progress": self.requests_by_kind["progress"],
-            "progress_mode": self.progress_mode, "progress_commit": self.progress_commit,
-            "progress_pause": self.progress_pause, "slow_margin": self.slow_margin,
+            "progress_mode": self.progress_mode, "slow_margin": self.slow_margin,
             "progress_prestage": self.progress_prestage, "progress_prestaged": counts["prestaged"],
             "progress_prestage_releases": dict(self.prestage_releases),
             "progress_prestage_held": counts["prestage_held"],

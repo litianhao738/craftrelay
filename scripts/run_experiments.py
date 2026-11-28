@@ -1,15 +1,9 @@
-"""Sequential paired-seed experiment matrix and episode-level result export.
+"""Run paired seeds for the current A, B, C and H conditions and export episode results.
 
-Conditions: A (DAMCS base), B (legality repair; progress problems recorded only),
-C (adds automatic progress repair) and H (C with human review at critical moments).
-
-Suites:
-  main       conditions x seeds x repeats (tables 1 and 3)
-  ablation   table 2: remove one module at a time from C, plus C with the LLM off (ignores --conditions)
-  appendix   design choices inside each module (appendix table; ignores --conditions)
-  capacity / evidence / waiting   earlier single-factor sweeps
-With --model_profiles, every run is repeated per named profile from
-config/model_profiles.json (table 3). Keys are resolved only when a run starts.
+A: baseline planning. B: legality repair. C: B plus automatic progress repair,
+prestaging and the shared team board. H: C with human review at critical moments.
+Named model profiles repeat the same condition matrix across chat models.
+--suite ablation runs the current C system with one module disabled for table 2.
 """
 
 import argparse
@@ -25,7 +19,7 @@ from time import perf_counter
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from memory_system.experiments import CONDITIONS
+from memory_system.experiments import CONDITIONS, MECHANISM_VERSION
 from memory_system.intervention import write_json
 from memory_system.model_profiles import episode_cost, load_profiles, profile_env, profile_record
 from memory_system.checkpoint import checkpoint_path
@@ -38,120 +32,72 @@ def positive_int(value):
     return number
 
 
-# Table 2: remove one module (or the prestaging part of progress repair) at a time from C,
-# the automatic full system; "- human review" (H vs C) reuses table 1.
-# - C-no-legality: neither replanning nor the repair scope S; illegal plans are only recorded,
-#   as in A. Progress repair and the board stay on.
-# - C-no-progress: progress problems are only recorded; the board stays on (unlike B).
-# - C-no-prestage: progress repair without sending agents ahead.
-# - C-no-board: the shared team board is hidden.
-# - C-no-llm: every agent's language model is off: what the mechanisms do on their own.
-ABLATIONS = [
-    ('C-no-legality', 'custom', {'coordination_mode': 'diagnose', 'repair_rounds': 0, 'scope_mode': 'off',
-                                 'review_strategy': 'verified', 'progress_mode': 'auto'}),
-    ('C-no-progress', 'custom', {'coordination_mode': 'repair', 'repair_rounds': 2, 'scope_mode': 'auto',
-                                 'review_strategy': 'verified', 'progress_mode': 'log', 'team_board': 'on'}),
-    ('C-no-prestage', 'C', {'progress_prestage': 'off'}),
-    ('C-no-board', 'C', {'team_board': 'off'}),
-    ('C-no-llm', 'C', {'agent_llm': 'off'}),
-]
-
-# Appendix: design choices inside progress repair and human review, each changing one choice
-# and nothing else. Hscript-progress-pause holds the agents of the listed options during a
-# progress review (local waiting), where H lets everyone keep working. The repair scope S is
-# an internal fallback of legality repair and has no row; scripts/evaluate_frozen_scopes.py
-# can still measure it offline when replanning leaves legality problems unsolved.
-APPENDIX = [
-    ('C-no-commit', 'C', {'progress_commit': 'off'}),
-    ('Hscript', 'H', {'reviewer': 'scripted'}),
-    ('Hscript-progress-pause', 'H', {'reviewer': 'scripted', 'progress_pause': 'on'}),
-    ('Hscript-no-recheck', 'H', {'reviewer': 'scripted', 'revalidation': 'none'}),
-]
-
 # Crafter milestone columns written by run.py, in task order.
 MILESTONES = ['Collect wood', 'Place table', 'Make wood pickaxe', 'Collect stone', 'Make stone pickaxe',
               'Collect iron', 'Collect coal', 'Place furnace', 'Make iron pickaxe', 'Collect diamond']
 
 
+# Table 2 removes one module of C per row. "Without progress repair" is condition B from
+# table 1: it differs from C with progress only logged by the team board alone, whose own
+# effect the C-no-board row measures, so it is not run again here.
+CURRENT_ABLATIONS = (
+    ('C-no-legality', 'custom', {'coordination_mode': 'diagnose', 'repair_rounds': 0,
+                                'scope_mode': 'off', 'progress_mode': 'auto', 'team_board': 'on'}),
+    ('C-no-prestage', 'C', {'progress_prestage': 'off'}),
+    ('C-no-board', 'C', {'team_board': 'off'}),
+    ('C-no-llm', 'C', {'agent_llm': 'off'}),
+)
+
+
 def variants(args):
-    base = {'scope_max_agents': args.scope_max_agents, 'evidence_mode': args.evidence_mode,
-            'pause_mode': args.pause_mode, 'revalidation': args.revalidation,
-            'scope_selection': 'minimal', 'reviewer': args.reviewer, 'progress_commit': 'on',
-            'progress_pause': 'off', 'team_board': 'auto', 'progress_prestage': 'on',
-            'agent_llm': 'on'}
-    if args.suite in ('ablation', 'appendix'):
-        rows = ABLATIONS if args.suite == 'ablation' else APPENDIX
-        return [(tag, condition, {**base, **override}) for tag, condition, override in rows]
-    if args.suite == 'capacity':
-        settings = [{**base, 'scope_max_agents': k} for k in (1, 2, None)]
-    elif args.suite == 'evidence':
-        settings = [{**base, 'evidence_mode': evidence} for evidence in ('full', 'compact')]
-    elif args.suite == 'waiting':
-        settings = [{**base, 'pause_mode': pause, 'revalidation': validation}
-                    for pause, validation in (('global', 'full'), ('none', 'full'), ('local', 'incremental'))]
-    else:
-        settings = [base]
-    return [(condition, condition, setting) for condition in args.conditions for setting in settings]
+    if args.suite == 'ablation':
+        if args.environment != 'crafter':
+            raise ValueError('The current table-2 ablation suite is Crafter-only.')
+        return CURRENT_ABLATIONS
+    return [(condition, condition, {}) for condition in args.conditions]
 
 
 def build_matrix(args):
     profiles = args.model_profiles or [None]
     settings_file = load_profiles() if args.model_profiles else None
     matrix = []
-    for profile, (tag, condition, s), seed, repeat in product(
+    for profile, (variant, condition, settings), seed, repeat in product(
             profiles, variants(args), args.seeds, range(args.repeats)):
-        k = s['scope_max_agents']
+        cap = args.scope_max_agents
         parts = ([profile] if profile else []) + [
-            tag, f'seed{seed}', f'r{repeat}', f'k{"all" if k is None else k}',
-            s['evidence_mode'], s['pause_mode'], s['revalidation']]
-        label = '_'.join(parts + (['any'] if s['scope_selection'] == 'any' else [])
-                         + (['nocommit'] if s['progress_commit'] == 'off' else [])
-                         + (['progpause'] if s['progress_pause'] == 'on' else [])
-                         + (['noboard'] if s['team_board'] == 'off' else [])
-                         + (['noprestage'] if s['progress_prestage'] == 'off' else [])
-                         + (['nollm'] if s['agent_llm'] == 'off' else []))
+            variant, f'seed{seed}', f'r{repeat}', f'k{"all" if cap is None else cap}',
+        ]
+        label = '_'.join(parts)
         directory = Path(args.results_dir).resolve() / label
         command = [sys.executable, '-B', str(ROOT / ('run_cube.py' if args.environment == 'cube' else 'run.py')),
                    '--condition', condition, '--seed', str(seed), '--repeat_id', str(repeat),
                    '--agent_num', str(args.agent_num), '--step_num', str(args.step_num),
-                   *(['--scope_max_agents', str(k)] if k is not None else []),
+                   *(['--scope_max_agents', str(cap)] if cap is not None else []),
                    '--review_max_agents', str(args.review_max_agents),
-                   *(['--human_requests', str(args.human_requests)] if args.human_requests is not None else []),
                    '--review_trigger', args.review_trigger, '--review_cooldown', str(args.review_cooldown),
                    '--stall_fraction', str(args.stall_fraction),
                    *(['--stall_steps', str(args.stall_steps)] if args.stall_steps is not None else []),
-                   '--evidence_mode', s['evidence_mode'], '--pause_mode', s['pause_mode'],
-                   '--revalidation', s['revalidation'], '--scope_selection', s['scope_selection'],
-                   '--progress_commit', s['progress_commit'], '--progress_pause', s['progress_pause'],
-                   '--team_board', s['team_board'], '--progress_prestage', s['progress_prestage'],
-                   '--agent_llm', s['agent_llm'],
                    *(['--slow_margin', str(args.slow_margin)] if args.slow_margin is not None else []),
-                   '--reviewer', s['reviewer'], '--reviewer_id', args.reviewer_id,
+                   '--reviewer', args.reviewer, '--reviewer_id', args.reviewer_id,
                    '--review_timeout', str(args.review_timeout),
                    '--review_step_seconds', str(args.review_step_seconds),
                    '--scripted_delay_steps', str(args.scripted_delay_steps),
                    '--results_dir', str(directory), '--no_plot']
-        if condition == 'custom':
-            command += ['--coordination_mode', s['coordination_mode'], '--repair_rounds', str(s['repair_rounds']),
-                        '--scope_mode', s['scope_mode'], '--review_strategy', s['review_strategy'],
-                        '--progress_mode', s['progress_mode']]
+        for key, value in settings.items():
+            command += [f'--{key}', str(value)]
         if args.environment == 'cube':
             command += ['--grid_size', str(args.grid_size), '--block_specs', args.block_specs]
         else:
             command += ['--checkpoint_every', str(args.checkpoint_every)]
         run = {'run_id': label, 'directory': str(directory), 'command': command,
-               'environment': args.environment, 'variant': tag, 'condition': condition, 'seed': seed,
-               'repeat_id': repeat, 'reviewer': s['reviewer'], 'reviewer_id': args.reviewer_id,
-               'scope_max_agents': k, 'review_max_agents': args.review_max_agents,
-               'scope_selection': s['scope_selection'], 'evidence_mode': s['evidence_mode'],
-               'pause_mode': s['pause_mode'], 'revalidation': s['revalidation'],
-               'human_requests': args.human_requests, 'review_trigger': args.review_trigger,
-               'review_cooldown': args.review_cooldown, 'stall_steps': args.stall_steps,
-               'stall_fraction': args.stall_fraction, 'step_limit': args.step_num,
-               'progress_commit': s['progress_commit'], 'progress_pause': s['progress_pause'],
-               'team_board': s['team_board'], 'progress_prestage': s['progress_prestage'],
-               'agent_llm': s['agent_llm'],
-               'slow_margin_arg': args.slow_margin}
+               'environment': args.environment, 'condition': condition, 'variant': variant,
+               'suite': args.suite, 'module_overrides': dict(settings), 'seed': seed,
+               'repeat_id': repeat, 'reviewer': args.reviewer, 'reviewer_id': args.reviewer_id,
+               'mechanism_version': MECHANISM_VERSION,
+               'scope_max_agents': cap, 'review_max_agents': args.review_max_agents,
+               'review_trigger': args.review_trigger, 'review_cooldown': args.review_cooldown,
+               'stall_steps': args.stall_steps, 'stall_fraction': args.stall_fraction,
+               'step_limit': args.step_num, 'slow_margin_arg': args.slow_margin}
         if profile:
             run.update(profile_record(profile, settings_file))
         matrix.append(run)
@@ -213,10 +159,9 @@ def summarize_run(directory, step_limit=None):
     skipped = Counter(event.get('reason') for event in events if event['event'] == 'review_skipped')
     row = {key: config.get(key) for key in (
         'environment', 'condition', 'seed', 'repeat_id', 'reviewer', 'reviewer_id', 'scope_max_agents',
-        'review_max_agents', 'scope_selection', 'human_requests', 'review_trigger', 'review_cooldown', 'stall_steps', 'stall_fraction',
+        'review_max_agents', 'mechanism_version', 'review_trigger', 'review_cooldown', 'stall_steps', 'stall_fraction',
         'team_board',
-        'evidence_mode', 'pause_mode',
-        'revalidation', 'source_sha256', 'git_head',
+        'source_sha256', 'git_head',
     )}
     models = config.get('models') or {}
     row['config_chat_model'] = models.get('LLM_CHAT_MODEL') or models.get('QWEN_CHAT_MODEL') \
@@ -264,7 +209,7 @@ def summarize_run(directory, step_limit=None):
     row['requests_legal'] = sum(review.get('kind', 'legal') == 'legal' for review in reviews)
     row['requests_progress'] = sum(review.get('kind') == 'progress' for review in reviews)
     row.update({key: summary.get(key) for key in (
-        'progress_mode', 'progress_commit', 'progress_pause', 'progress_prestage', 'progress_prestaged',
+        'progress_mode', 'progress_prestage', 'progress_prestaged',
         'slow_margin', 'progress_target_steps',
         'progress_commits',
         'progress_exact_commits', 'progress_exact_success', 'progress_tasks', 'progress_tasks_completed',
@@ -311,20 +256,18 @@ def get_parser():
     parser.add_argument('--conditions', nargs='+', choices=list(CONDITIONS), default=list(CONDITIONS))
     parser.add_argument('--seeds', type=int, nargs='+', default=[4, 5, 6])
     parser.add_argument('--repeats', type=int, default=1)
-    parser.add_argument('--suite', choices=['main', 'ablation', 'appendix', 'capacity', 'evidence', 'waiting'],
-                        default='main')
+    parser.add_argument('--suite', choices=['main', 'ablation'], default='main',
+                        help='main: A/B/C/H; ablation: four C module controls (ignores --conditions).')
     parser.add_argument('--model_profiles', nargs='+', default=None,
                         help='Named profiles from config/model_profiles.json; default: the current environment.')
     parser.add_argument('--agent_num', type=int, default=6)
     parser.add_argument('--step_num', type=int, default=350)
     parser.add_argument('--scope_max_agents', type=positive_int, default=None,
-                        help='Repair search cap; default none. The capacity suite compares 1, 2 and none.')
+                        help='Repair search cap; default none.')
     parser.add_argument('--review_max_agents', type=positive_int, default=2,
                         help='Most agents one human review may open.')
-    parser.add_argument('--human_requests', type=int, default=None,
-                        help='Optional cap on review requests per episode. Default: no cap.')
-    parser.add_argument('--review_trigger', choices=['signals', 'stage', 'all'], default='signals',
-                        help="'signals' asks at choice, unknown or stalled moments; 'stage' uses the fixed list; "
+    parser.add_argument('--review_trigger', choices=['signals', 'all'], default='signals',
+                        help="'signals' asks at choice, unknown or stalled moments; "
                              "'all' is for practice.")
     parser.add_argument('--review_cooldown', type=int, default=10,
                         help='Steps before the same problem may be asked about again.')
@@ -335,9 +278,6 @@ def get_parser():
     parser.add_argument('--slow_margin', type=positive_int, default=None,
                         help='Steps an option must save before a milestone counts as clearly slow '
                              '(default: 3%% of --step_num, at least 2).')
-    parser.add_argument('--pause_mode', choices=['global', 'local', 'none'], default='local')
-    parser.add_argument('--evidence_mode', choices=['full', 'compact'], default='compact')
-    parser.add_argument('--revalidation', choices=['incremental', 'full', 'none'], default='incremental')
     parser.add_argument('--reviewer', choices=['human', 'scripted'], default='human')
     parser.add_argument('--reviewer_id', default='', help='Recorded with every run of this batch.')
     parser.add_argument('--review_timeout', type=float, default=120)

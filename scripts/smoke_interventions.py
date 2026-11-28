@@ -54,7 +54,7 @@ class InterventionChecks(unittest.TestCase):
 
     def signal_controller(self, **kwargs):
         controller = InterventionController(self.output, mode='human', **kwargs)
-        self.assertEqual((controller.review_trigger, controller.request_budget), ('signals', None))
+        self.assertEqual(controller.review_trigger, 'signals')
         return controller
 
     def request_document(self, controller, number=1):
@@ -79,7 +79,6 @@ class InterventionChecks(unittest.TestCase):
         self.assertEqual(request['trigger_signals'], {'0:make:wood_pickaxe': ['choice']})
         self.assertEqual(request['edit_agents'], [1, 2])
         self.assertEqual([edit['agent_id'] for edit in request['proposal']], [1])
-        self.assertIsNone(request['remaining_requests'])
         address = self.serve(controller)
         with urlopen(address + '/review?id=review_0001') as response:
             self.assertIn('要做取舍', response.read().decode('utf-8'))
@@ -192,26 +191,7 @@ class InterventionChecks(unittest.TestCase):
         self.obs = self.fixture.observations()
         self.analysis = generate_scope_candidates(self.plans, self.obs)
 
-    def test_stage_rule_skips_problems_outside_its_list(self):
-        controller = self.controller(mode='human', review_trigger='stage')
-        self.prepare(controller)
-        self.assertEqual(controller.issued, 0)
-        self.assertIsNone(controller.pending)
-        self.assertEqual(controller.commits[-1]['source'], 'auto')
-        skipped = next(event for event in self.events() if event['event'] == 'review_skipped')
-        self.assertEqual(skipped['reason'], 'not_critical')
 
-    def test_stage_rule_asks_about_the_iron_pickaxe(self):
-        self.use_iron_pickaxe_scenario()
-        controller = self.controller(mode='human', review_trigger='stage')
-        self.prepare(controller)
-        self.assertEqual(controller.issued, 1)
-        request = self.request_document(controller)
-        self.assertEqual(request['edit_agents'], [1, 2])
-        self.assertEqual(request['trigger_signals'], {'0:make:iron_pickaxe': ['stage']})
-        self.respond(controller)
-        self.transition(controller)
-        self.assertEqual(self.fixture.players[0].achievements['make_iron_pickaxe'], 1)
 
     def test_same_problem_waits_for_the_cooldown(self):
         self.use_iron_pickaxe_scenario()
@@ -279,7 +259,7 @@ class InterventionChecks(unittest.TestCase):
         self.assertEqual(transfer['quantity'], 1)
 
     def test_human_local_pause_keeps_independent_agent_running(self):
-        controller = self.controller(mode='human', pause_mode='local')
+        controller = self.controller(mode='human')
         self.prepare(controller)
         self.assertEqual(controller.issued, 1)
         self.assertEqual(controller.pending['paused'], {0, 1})
@@ -296,22 +276,7 @@ class InterventionChecks(unittest.TestCase):
         self.assertTrue(controller.outcomes[-1]['recovered'])
         self.assertEqual(controller.outcomes[-1]['source'], 'human')
 
-    def test_global_pause_waits_all_agents_but_keeps_the_world_clock(self):
-        controller = self.controller(mode='human', pause_mode='global')
-        self.prepare(controller)
-        self.assertTrue(all(agent.review_paused for agent in self.agents))
-        position = tuple(self.fixture.players[2].pos)
-        self.transition(controller)
-        self.assertEqual(tuple(self.fixture.players[2].pos), position)
-        self.assertEqual(self.fixture.env._step, 1)
-        self.assertEqual(controller.paused_agent_steps, 3)
 
-    def test_zero_budget_uses_the_same_automatic_fallback(self):
-        controller = self.controller(mode='human', request_budget=0)
-        self.prepare(controller)
-        self.assertEqual(controller.issued, 0)
-        self.assertIsNone(controller.pending)
-        self.assertEqual(self.agents[1].op, 'share')
 
     def events(self):
         return [json.loads(line) for line in (self.output / 'events.jsonl').read_text().splitlines()]
@@ -323,8 +288,8 @@ class InterventionChecks(unittest.TestCase):
         # Agent 1 was making its own pickaxe; the repair replaced that with a share.
         self.assertEqual((applied['edited_agents'], applied['interrupted_agents']), ([1], [1]))
 
-    def stale_reply(self, revalidation):
-        controller = self.controller(mode='human', revalidation=revalidation)
+    def stale_reply(self):
+        controller = self.controller(mode='human')
         self.prepare(controller)
         # The provider loses its wood while the review is pending.
         self.fixture.players[1].inventory['wood'] = 0
@@ -333,20 +298,10 @@ class InterventionChecks(unittest.TestCase):
         return controller, next(event for event in self.events() if event['event'] == 'review_resolved')
 
     def test_recheck_rejects_a_stale_reviewed_edit(self):
-        controller, resolved = self.stale_reply('incremental')
+        controller, resolved = self.stale_reply()
         self.assertEqual(resolved['status'], 'invalid')
         self.assertNotIn('unchecked', controller.validation_counts)
 
-    def test_no_recheck_ablation_commits_the_stale_edit_and_counts_it(self):
-        controller, resolved = self.stale_reply('none')
-        self.assertEqual(resolved['status'], 'accepted')
-        self.assertEqual(controller.validation_counts['unchecked'], 1)
-        self.assertEqual(controller.validation_counts['unchecked_would_fail'], 1)
-        applied = next(event for event in self.events() if event['event'] == 'plan_applied')
-        self.assertTrue(applied['unchecked'] and applied['would_fail_check'])
-        self.assertEqual(self.agents[1].op, 'share')
-        with self.assertRaises(ValueError):
-            self.controller(revalidation='never')
 
     def test_repair_larger_than_review_capacity_skips_review_and_uses_auto(self):
         self.plans = self.fixture.three_provider_iron_pickaxe()
@@ -393,19 +348,9 @@ class InterventionChecks(unittest.TestCase):
         self.assertEqual(self.agents[2].op, 'move_right')
         self.assertEqual(controller.commits[-1]['source'], 'auto')
 
-    def test_unpaused_consumption_invalidates_the_old_share_proposal(self):
-        controller = self.controller(mode='human', pause_mode='none')
-        self.prepare(controller)
-        self.transition(controller)
-        self.assertEqual(self.fixture.players[1].inventory['wood'], 0)
-        self.respond(controller)
-        status = json.loads((controller.review_dir / 'review_0001.status.json').read_text())
-        self.assertEqual(status['status'], 'invalid')
-        self.assertEqual(controller.commit_count, 0)
-        self.assertNotEqual(self.agents[1].op, 'share')
 
     def test_new_share_into_review_evidence_is_paused_before_exchange(self):
-        controller = self.controller(mode='human', pause_mode='local')
+        controller = self.controller(mode='human')
         self.prepare(controller)
         self.fixture.players[2].inventory['wood'] = 1
         self.obs = self.fixture.observations()
@@ -424,11 +369,9 @@ class InterventionChecks(unittest.TestCase):
         edits = [Plan(**edit) for edit in candidate['edits']]
         domains = {key: tuple(Plan(**plan) for plan in values) for key, values in self.analysis['domains'].items()}
         compact = build_review_evidence(self.plans, self.obs, targets, edits, domains,
-                                        candidate['covered_targets'], 'compact')
-        full = build_review_evidence(self.plans, self.obs, targets, edits, domains,
-                                     candidate['covered_targets'], 'full')
+                                        candidate['covered_targets'])
         self.assertTrue(compact['sufficient'])
-        self.assertLess(compact['fact_groups_after'], full['fact_groups_after'])
+        self.assertLess(compact['fact_groups_after'], compact['fact_groups_before'])
         self.assertNotIn('view:1', compact['facts'])
 
     def test_real_http_form_writes_a_human_response_and_it_executes(self):
@@ -519,22 +462,15 @@ class InterventionChecks(unittest.TestCase):
         self.assertEqual(json.loads((controller.review_dir / 'review_0001.status.json').read_text())['status'], 'episode_ended')
 
     def test_unchanged_evidence_reuses_the_joint_certificate(self):
-        controller = self.controller(mode='human', revalidation='incremental')
+        controller = self.controller(mode='human')
         self.prepare(controller)
         self.respond(controller)
         self.assertEqual(controller.validation_counts['reused'], 1)
         self.assertEqual(controller.validation_counts['full_checks'], 0)
 
-    def test_full_revalidation_applies_the_same_witness(self):
-        controller = self.controller(mode='human', revalidation='full')
-        self.prepare(controller)
-        self.respond(controller)
-        self.assertEqual(controller.validation_counts['full_checks'], 1)
-        self.transition(controller)
-        self.assertTrue(controller.outcomes[-1]['recovered'])
 
     def test_changed_stock_is_rechecked_instead_of_using_the_certificate(self):
-        controller = self.controller(mode='human', revalidation='incremental')
+        controller = self.controller(mode='human')
         self.prepare(controller)
         self.fixture.players[1].inventory['wood'] = 2
         self.obs = self.fixture.observations()
@@ -557,7 +493,7 @@ class InterventionChecks(unittest.TestCase):
         self.assertIn('inventory:2', evidence['facts'])
 
     def run_complete_loop(self, mode):
-        controller = self.controller(mode=mode, pause_mode='local')
+        controller = self.controller(mode=mode)
         for agent in self.agents:
             agent.update_current_skill('noop', 'not_applicable', 'not_applicable', -1)
 

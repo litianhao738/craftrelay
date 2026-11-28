@@ -291,13 +291,6 @@ class CrafterProgressChecks(unittest.TestCase):
         best = analysis['problems'][0]['options'][0]
         self.assertEqual((best['executor'], best['exact'], best['givers']), (2, True, {'1': {'stone': 1}}))
 
-    def test_no_commit_ablation_only_writes_the_assignment_into_the_context(self):
-        self.wood_scene()
-        controller = self.controller(mode='auto', progress_mode='auto', progress_commit=False)
-        replies = self.plan_step(controller)
-        self.assertEqual(controller.tasks, {})
-        self.assertFalse(any('plan_override' in reply for reply in replies))
-        self.assertIn('collect 1 tree', self.agents[0].intervention_notes[-1])
 
     def iron_scene(self, iron=(12, 22)):
         """Stone is the next stage; the only iron lies far below Agent 1 (14 steps to face it)."""
@@ -462,7 +455,7 @@ class CrafterProgressChecks(unittest.TestCase):
 
     def test_progress_review_holds_nobody_and_closes_once_the_milestone_is_reached(self):
         self.stone_pickaxe_scene()
-        controller = self.controller(mode='human', progress_mode='human', review_trigger='all', pause_mode='local')
+        controller = self.controller(mode='human', progress_mode='human', review_trigger='all')
         self.plan_step(controller)
         request = json.loads((controller.review_dir / 'review_0001.json').read_text(encoding='utf-8'))
         self.assertEqual(request['pause_agents'], [])
@@ -480,14 +473,6 @@ class CrafterProgressChecks(unittest.TestCase):
         self.assertEqual(status['status'], 'already_reached')
         self.assertEqual(controller.paused_agent_steps, 0)
 
-    def test_progress_pause_ablation_holds_the_option_agents(self):
-        self.stone_pickaxe_scene()
-        controller = self.controller(mode='human', progress_mode='human', review_trigger='all', pause_mode='local',
-                                     progress_pause=True)
-        self.plan_step(controller)
-        request = json.loads((controller.review_dir / 'review_0001.json').read_text(encoding='utf-8'))
-        self.assertEqual(request['pause_agents'], request['edit_agents'])
-        self.assertTrue(all(self.agents[agent_id].review_paused for agent_id in request['pause_agents']))
 
     def test_h_applies_the_option_the_reviewer_chooses(self):
         self.stone_pickaxe_scene()

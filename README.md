@@ -1,14 +1,8 @@
-# DAMCS Reproduction: Multi-Agent Crafter with LLM Agents
+# CraftRelay
 
-This repository is an executable reproduction and engineering adaptation of the DAMCS project: [LLM-Powered Decentralized Generative Agents with Adaptive Hierarchical Knowledge Graph for Cooperative Planning](https://happyeureka.github.io/damcs/).
+CraftRelay coordinates teams of language-model agents in a shared crafting world. Agents plan from local observations and memory. A shared board tracks team progress, and a repair controller can reassign work when plans stall. The default task is to mine a diamond.
 
-It runs multiple LLM-powered agents in a shared 2D Crafter world. The team must cooperate through resource gathering, crafting, memory, and structured information sharing to obtain a diamond.
-
-> This repository is based on the original project at [13RENDA/Mcrafter_LLM_Agent](https://github.com/13RENDA/Mcrafter_LLM_Agent). Please cite the DAMCS paper and respect the licenses of the upstream project and its dependencies when using this code.
-
-## What is reproduced
-
-The reproduction includes the following DAMCS components:
+## System components
 
 - **Multi-Agent Crafter (MAC)**: a shared, partially observable Crafter environment with configurable agent counts.
 - **LLM agents**: agents generate structured plans and actions from their observations and memory. Agents are built on the [AgentScope](https://github.com/agentscope-ai/agentscope) framework.
@@ -48,7 +42,7 @@ The default task is to collect a diamond. This requires the usual dependency cha
 
 ## Installation
 
-The recommended reproducible setup is the small, platform-friendly environment definition:
+The recommended setup is the small, platform-friendly environment definition:
 
 ```powershell
 conda env create -f environment-win.yml
@@ -122,7 +116,7 @@ python scripts\run_with_model.py --profile kimi run.py --condition A --step_num 
 python scripts\run_experiments.py --model_profiles qwen deepseek --conditions A B C --seeds 4 --dry_run
 ```
 
-## Run the reproduction
+## Run a crafting experiment
 
 Start with a short run and a dedicated output directory:
 
@@ -130,13 +124,13 @@ Start with a short run and a dedicated output directory:
 python run.py --agent_num 1 --step_num 10 --results_dir results\smoke --no_plot
 ```
 
-Run the main six-agent DAMCS-style experiment:
+Run a six-agent crafting experiment:
 
 ```powershell
-python run.py --agent_num 6 --step_num 350 --results_dir results\damcs_6_agents
+python run.py --agent_num 6 --step_num 350 --results_dir results\craftrelay_6_agents
 ```
 
-This runs a headless experiment with cooperation checks and up to two targeted repair rounds enabled by default. Use `--coordination_mode off` for the original DAMCS-style planning baseline. A configured LLM provider is required because the agents call the selected model during planning and communication. For a quick demonstration or debugging run, reduce `--step_num` and use `--no_plot`.
+This defaults to condition C: legality repair, automatic progress repair, prestaging, and the shared team board. Use `--condition A` for the per-agent planning baseline with the common execution guard. A configured LLM provider is required because the agents call the selected model during planning and communication. For a quick demonstration or debugging run, reduce `--step_num` and use `--no_plot`.
 
 Useful command-line options:
 
@@ -147,8 +141,9 @@ Useful command-line options:
 | `--num_of_turn` | `1` | Number of simulation rounds. |
 | `--coordination_mode` | `repair` | `off`: original planning; `diagnose`: report checks; `repair`: targeted replanning and holding unresolved immediate operations. |
 | `--repair_rounds` | `2` | Maximum extra targeted replanning rounds per cycle: `0`, `1`, or `2`. |
-| `--scope_mode` | `suggest` | In `repair` mode, generate and log verified repair-scope suggestions; `off` skips scope search. |
-| `--scope_max_agents` | none | Cap K on AI agents a repair may change. Default: no cap; the search deepens by agent count and keeps the scope that covers the most targets with the fewest agents. Set `1` or `2` for ablations. Separate from repair rounds. |
+| `--condition` | `C` | Current presets: A (baseline planning), B (legality repair), C (automatic progress repair and board), H (human review). |
+| `--scope_mode` | `auto` | Verified legality repair: `off`, `auto`, or `human`; set by the condition. |
+| `--scope_max_agents` | none | Cap K on AI agents a repair may change. Default: no cap; the search deepens by agent count and keeps the scope that covers the most targets with the fewest agents. Separate from repair rounds and review capacity. |
 | `--review_max_agents` | `2` | Most agents one human review may open. A smallest sufficient repair above this skips review and uses the automatic fallback. |
 | `--results_dir` | `results` | Directory for CSV statistics and observations. Use a unique directory per experiment. |
 | `--save_global_maps` | off | Save complete world-map screenshots under `<results_dir>/global_maps`. |
@@ -203,7 +198,7 @@ The agent layer runs on [AgentScope](https://github.com/agentscope-ai/agentscope
 - `utils.py`: all agents that need a new plan in a step reply concurrently with `asyncio.gather`. The simulation loop and GUI stay synchronous and call into AgentScope through `run_async`.
 - `run_async` rejects synchronous calls from its own event loop to prevent deadlocks. Async AgentScope code should use `await aget_completion(...)` directly. `LLM_MAX_RETRIES` must be at least 1.
 
-Crafter, the DAMCS memory and knowledge-graph logic, and collaboration-context construction remain project components. AgentScope supplies the agent lifecycle, messages, formatters, and model adapters; provider environment variables remain the same.
+Crafter, agent memory and knowledge-graph logic, and collaboration-context construction remain project components. AgentScope supplies the agent lifecycle, messages, formatters, and model adapters; provider environment variables remain the same.
 
 ## Cooperation checks and targeted repair
 
@@ -228,94 +223,59 @@ python scripts\smoke_coordination.py
 python run.py --agent_num 2 --step_num 10 --coordination_mode repair --repair_rounds 2 --results_dir results\repair_smoke --no_plot
 ```
 
-Use `--condition A` for planning with common execution protection, or `--condition B` to add at most two targeted replanning rounds. The headless runner applies the same immediate-prerequisite guard in every condition, including `diagnose` and `off`. The lower-level coordination API retains its opt-in guard parameter for existing GUI callers.
+Use `--condition A` for planning with common execution protection, or `--condition B` to add at most two targeted replanning rounds. The headless runner applies the same immediate-prerequisite guard in every condition, including A (diagnosis only). The lower-level coordination API retains its opt-in guard parameter for existing GUI callers.
 
 Each headless run saves `coordination.jsonl` under its round's output directory, with plans, per-rule checks, replanned agents, and held agents. Its `step` follows the runner's existing zero-based observation index. Repair rounds count planning revisions; provider/API retry settings are separate. Terminal headless steps do not request new plans or repairs.
 
-### Repairable scope suggestions
+### Verified legality fallback
 
-After targeted replanning, `memory_system/repair_scopes.py` enumerates finite edits to the current plans and recommends a joint repair scope. The first version covers crafting-material deficits and missing collection tools when the declared target material is already in front of the agent. It checks one environment step, including transfers before primitive actions.
+After targeted replanning, `memory_system/repair_scopes.py` searches finite one-step joint edits. A witness must produce the target event and preserve verified work outside the edited scope. Selection maximizes target coverage, then minimizes edited agents and fields. Sharing is projected before primitive actions, with stock consumed in execution order.
 
-The edited agents can differ from the agents with reported problems. A provider sharing wood can restore another agent's unchanged crafting plan. The scope records the actual changed fields separately from the agents whose facts and commitments are needed as evidence.
+The search uses submitted observations. Missing facts remain unknown; future trajectories, survival and later autonomous-object effects are outside the one-step guarantee. `--scope_mode auto` verifies and commits a witness; `human` asks at critical moments and otherwise uses the same fallback. The execution guard remains common to all conditions.
 
-Each candidate must produce its fixed manufacturing or collection event and preserve verified work outside the edited scope. An all-`noop` plan does not repair a manufacturing goal. Shared stock is consumed in execution order, so independently feasible repairs cannot claim the same unit twice. Checks return `repairable`, `infeasible` within the declared finite domain, or `unknown` when relevant evidence or effects are missing. The allowed domain and horizon accompany the result.
+## Current mechanisms and results
 
-The projection models the submitted-state player action pass, using recipes and the agents' submitted observations. Existing navigation contributes only its next primitive move; future trajectories, survival and later autonomous-object changes are outside this model's guarantee.
-
-`--scope_mode suggest` adds no model calls and records candidates without applying them. `--scope_mode auto` verifies and commits the selected joint patch. `--scope_mode human` offers a budgeted plan review before the same automatic fallback. Diagnosis-only and coordination-off modes skip scope search.
-
-`coordination.jsonl` includes `scope_analysis`: targets, finite domains, per-scope results, minimal candidates, a selected witness (or a reason for no recommendation), assignment count and search time. Selection prioritizes covered immediate targets, then direct collection targets, then fewer edited agents and fewer fields. It can cover part of a snapshot's targets; other unresolved operations retain their existing execution policy.
-
-```powershell
-python scripts\smoke_repair_scopes.py
-python scripts\evaluate_scope_examples.py --results_dir results\scope_examples
-python run.py --agent_num 2 --step_num 10 --scope_mode suggest --results_dir results\scope_smoke --no_plot
-```
-
-The example comparison uses controlled cases and verifies selected witnesses with real Crafter execution. It compares problem-owner ordering, a complete-related-group coverage reference, and verified scope selection. It measures structural repairability and search cost; human benefit and full-task improvements need separate experiments.
-
-## Budgeted plan review and experiments
-
-The controller in `memory_system/intervention.py` keeps edit permissions S, review evidence E, and waiting agents P separate. It checks the whole submitted patch before applying any edit. The executor pauses both primitive actions and the transfers that happen before `env.step`.
+The four running conditions are A, B, C and H. **A-1 is a saved result label within condition A**, not another runtime preset. The retained results table contains A-1 and the latest completed B, C and H records: [latest results](docs/experiment_tables_2026-11-17.md).
 
 | Condition | Behavior |
 | --- | --- |
-| A | Autonomous planning and the common execution guard; progress problems are only recorded |
-| B | A plus legality repair: at most two targeted replanning rounds, then verified scope search and automatic execution for plans that are still illegal |
-| C | B plus automatic progress repair (the first-ranked option is applied) and the shared team board |
-| H | C with human review at critical moments, for both kinds of problem; otherwise as C |
+| A | Per-agent planning with common execution protection; records problems without extra repair |
+| B | A plus up to two targeted replanning rounds and verified legality fallback S |
+| C | B plus automatic progress repair, locked tasks, prestaging and the shared team board |
+| H | C plus human review at critical moments; otherwise the automatic behavior of C |
 
-The framework has four modules on top of the DAMCS base: legality repair, progress repair, the shared team board, and human review at critical moments. The verified repair scope S is a fallback inside legality repair, not a module of its own.
+Progress options use fixed templates for supply, reassignment, gathering and building nearby. Same-step options are verified exactly; walking options carry estimates and run as locked tasks without LLM calls until release. The latest implementation protects critical materials, counts incoming supplies once, ignores stale goals of locked agents, and does not charge an executor already doing the milestone as a diverted agent.
 
-The **shared team board** (`memory_system/team_board.py`, `--team_board auto|on|off`; `auto` turns it on with progress repair, i.e. in C and H) replaces the base's chain of "the previous agent's goal" with a view of the whole team.
+Prestaging sends a free agent to distant materials before its tool exists, using actual routes to avoid duplicate dispatch. When H asks who collects, a prestaged agent already at the material keeps waiting there until the answer; the rest of the team continues working.
 
-- **Progress ledger** (after Magentic-One): milestones done, the next ones and who works on each, and the steps since the last new milestone.
-- **Status lines** (after the shared context in Microsoft Agensh): each agent's own position, low vitals, goal, plan or locked task, key items, and what it sees in its own 9x7 view.
+The shared team board broadcasts each agent's own status, inventory, local sightings and work, plus the team's milestone ledger. It adds no global-map observations. `--team_board auto` enables it in C and H.
 
-It only broadcasts what each agent already knows and gives no orders.
+Human review uses `choice`, `unknown` and `stalled` signals. Progress choices ask only when the top two options change different agents and are nearly tied. The default stall window is 10% of the step limit, and the same problem has a 10-step review cooldown. `--review_trigger all` is available for practice. There is no per-episode request budget.
 
-A **progress problem** is a step where every plan is legal, but the team's next milestone is clearly slow.
-
-- **Options.** They come from fixed templates: hand over materials, let someone else make it, build a facility on the spot, or send someone to collect.
-- **Verification.** An option that reaches the milestone in the same step is checked exactly with the one-step joint model. Options that need walking carry an estimate and run as locked tasks, which skip the language model until done.
-- **Flags.** `--progress_mode` (off, log, auto, human) is set by the condition. `--slow_margin` is the number of steps an option must save; it defaults to 3% of the episode length. `--progress_commit off` is the ablation that only writes assignments into the agents' context.
-- **Sending agents ahead.** `--progress_prestage on|off`, on by default. A collect milestone may lack only a tool that is one stage from being makeable, while its material is far away (iron before the stone pickaxe exists). In that case a free agent walks there early and waits, and the tool is shared to it the moment it is made, since shares ignore distance. In the offline check with the LLM off (seed 4), this brought the diamond from step 100 to step 61.
-- **Human review of progress problems (H).** A person is asked only when the two best options divert different agents and the ranking barely separates them (both exact or both estimated, costs less than `--slow_margin` apart), or when the team is stalled. Nobody waits during such a review: legality problems and other milestones are repaired automatically, the chosen option is recomputed when the reply arrives, and the request closes on its own if the team reaches the milestone first. `--progress_pause on` is the ablation that holds the agents of the listed options, as before 2026-11-19.
-
-Details are in [docs/progress_repair_design_2026-11-18.md](docs/progress_repair_design_2026-11-18.md) and section 4.1 of [docs/implementation_2026-11-16.md](docs/implementation_2026-11-16.md).
-
-Renamed conditions:
-
-- **2026-11-17:** the related-group condition (then H1) was removed, and the problem-owner condition was renamed from H0 to H1.
-- **2026-11-18, first change:** H1 and H2 were merged into H, which keeps H2's verified-scope review, and D (automatic progress repair) was added. Older results named H2 correspond to H without progress repair.
-- **2026-11-18, second change:** the old B (replanning only) and the old C (replanning plus scope S) were merged into today's B, which keeps the old C settings, and the old D was renamed C. In pilot runs S never applied a repair in Crafter, so the two behaved the same. Older results named C correspond to today's B, and D to today's C. The owner-versus-scope comparison (`scripts/evaluate_frozen_scopes.py`) is now optional supplementary material.
-
-All conditions use submitted observations and the same environment rules. The candidate domain is shared; the selected edit scope controls which agents and fields the reviewer can change.
+Legality reviews hold only their edit scope and dependencies, show deletion-minimal evidence, and always recheck replies against the current state, reusing an unchanged sufficient certificate when possible. Progress reviews leave the team running, recompute the chosen option on reply, and close if the milestone is reached first. Scope size and review size remain separate: search is uncapped by default; one legality review opens at most two agents.
 
 ```powershell
-# Automatic legality and progress repair
+# Default full automatic system
 python run.py --condition C --agent_num 6 --step_num 350 --seed 4 --results_dir results\auto --no_plot
 
-# Open the printed localhost URL to approve, preview, edit or skip a request
-python run.py --condition H --review_max_agents 2 --pause_mode local --results_dir results\human --no_plot
+# Current human-review system
+python run.py --condition H --review_max_agents 2 --results_dir results\human --no_plot
 
-# Preview a paired-seed matrix without calling models
+# Preview all four conditions without model calls
 python scripts\run_experiments.py --conditions A B C H --seeds 4 5 6 --dry_run
 
-# A scripted reviewer checks the pipeline; its replies are labelled as scripted
+# Pipeline check; replies are labelled scripted
 python scripts\run_experiments.py --conditions B C H --seeds 4 --step_num 10 --reviewer scripted --results_dir results\pipeline
 
-# Offline comparison on identical captured failure snapshots
+# Replay saved failures with the current joint verifier
 python scripts\evaluate_frozen_scopes.py --input results\pipeline
 ```
 
-Human review has no per-episode request budget by default. It asks only at critical moments, judged by three environment-independent signals (`--review_trigger signals`): verified repairs would divert different agents, so someone must choose (`choice`); no repair can be verified because facts are missing (`unknown`); or team progress has not grown for a tenth of the episode (`--stall_fraction 0.1`: 35 of 350 Crafter steps, 3 of 30 CUBE steps; `--stall_steps` sets a fixed number instead; `stalled`). The same problem is not asked again within `--review_cooldown` steps (default 10), and everything else uses the automatic fallback. `--review_trigger stage` uses a fixed per-environment list instead (Crafter: iron pickaxe, iron or diamond blocked; CUBE: any failed push); `--review_trigger all` asks about every problem (for practice); `--human_requests` sets an optional cap. `--scope_max_agents` is the search cap K (none by default); `--review_max_agents` caps what one review may open. `--review_timeout` is wall time; `--review_step_seconds` paces environment ticks while waiting. Global and local waiting both advance the environment, with held agents executing `noop`. `--pause_mode none` continues execution and rechecks replies. `--revalidation full` always checks the whole team; `incremental` checks dependencies and reuses an unchanged sufficient certificate when possible.
+Every episode records its configuration, mechanism version, source hashes, model usage and execution events. The batch runner exports episode metrics and retains failed runs. Existing result directories and their original condition labels are preserved. Old review strategies and experiment variants have been removed from the current entry points; earlier planning notes are in `docs/archive/`.
 
-Crafter compact evidence removes inventory/view groups only when the declared one-step verdict and existing protection obligations remain provable. Minimality is by deletion of these groups relative to fixed plans, positions and permissions; it is not a global minimum or a guarantee of human understanding. CUBE retains its complete observed board as one evidence group.
+The [experiment design](docs/experiment_design_2026-11-19.md) defines both tables. The main suite runs A, B, C and H. The ablation suite runs four variants of C, disabling legality repair, prestaging, the shared board or the LLM. Table 2 reuses condition B for the comparison with both progress repair and the board disabled.
 
-Each episode saves `config.json` (seed, condition, source hashes and model names), `model_usage.json`, `events.jsonl`, `intervention_summary.json`, immutable requests under `reviews/`, and replayable submitted-state snapshots under `failures/`. Logs distinguish approval, commit, actual target recovery and final task success. Batch runs export `episodes.json` and `episodes.csv`, retaining failed episodes and process exit codes. Use `--summarize_only` to regenerate the exports. Crafter episodes save their whole running state to `checkpoint.pkl` every `--checkpoint_every` steps (default 5); rerunning the same command with `--resume` skips finished episodes, continues interrupted Crafter episodes from their checkpoint, and reruns the rest, keeping failed attempts as `<dir>.failedN`. A checkpoint written by different code is refused.
-
-The planned result tables, their commands and the exported fields are in [docs/experiment_tables_2026-11-17.md](docs/experiment_tables_2026-11-17.md). `--suite ablation` runs table 2, removing one module at a time from C: no legality repair (`C-no-legality`: neither replanning nor scope S; illegal plans are only recorded, as in A), no progress repair but the board kept (`C-no-progress`), progress repair without sending agents ahead (`C-no-prestage`), no team board (`C-no-board`), and the language model switched off (`C-no-llm`, `--agent_llm off`: every agent gives an idle plan and no model is called), which shows what the mechanisms do alone. `--suite appendix` runs the design checks inside modules: `C-no-commit`, and scripted-review H in full, with the agents held during progress reviews (`Hscript-progress-pause`), and without the pre-commit recheck. Batch exports also count illegal plans from `coordination.jsonl` (`illegal_plan_steps`, `illegal_plans_first`, `illegal_plans_after_replan`). All three tables use MA-Crafter only; CUBE remains available for an appendix. Other batch sweeps: `--suite capacity --conditions B H`, `--suite evidence --conditions H`, and `--suite waiting --conditions H`. Frozen-snapshot evaluation also compares individual problem witnesses with joint consistency; it is an offline diagnostic ablation, not a full-task performance claim. Use an episode as the statistical unit and record reviewer identities separately for a real human study.
+Implementation: [current framework](docs/implementation_2026-11-16.md), [progress repair](docs/progress_repair_design_2026-11-18.md), [review protocol](docs/review_protocol_2026-11-18.md).
 
 ### CUBE transfer check
 
@@ -329,19 +289,6 @@ python scripts\run_experiments.py --environment cube --conditions A B C H --agen
 The CUBE planner is an AgentScope agent with a small action schema. It uses the common bounded review/commit protocol and CUBE-specific push diagnostics; it does not import Crafter's crafting goals. Neither environment adapter promises general multi-step planning or future unobserved outcomes.
 
 Implementation and validation details: [completed framework](docs/implementation_2026-11-16.md).
-
-## Relation to the original DAMCS project
-
-This repository is a reproduction and engineering adaptation, not the official DAMCS release. It follows the same high-level idea from the paper and project page: decentralized LLM agents cooperate in Multi-Agent Crafter using structured memory and communication.
-
-Main differences from the paper/original upstream project:
-
-- The code is organized as a runnable local reproduction with additional setup, smoke-test, and provider-configuration scripts.
-- Agents are implemented on the AgentScope framework instead of calling the OpenAI SDK directly (see [AgentScope integration](#agentscope-integration)).
-- The README documents a Windows/Conda workflow and Qwen/DashScope usage in addition to Azure OpenAI/OpenAI style configuration.
-- Local API keys are expected to live in `.env`; secret files and generated outputs are ignored by Git.
-- The default command is a practical DAMCS-style six-agent run, while exact paper metrics may require matching the paper's full experimental settings, model choices, random seeds, and evaluation protocol.
-- Some GUI and helper scripts are retained for visualization and debugging, so this repository is closer to a reproducible course/project implementation than a minimal paper artifact.
 
 ## Verification without an LLM
 
@@ -390,18 +337,6 @@ python make_video_from_results.py --results_dir results\your_run --output_dir vi
 | `AttributeError: 'AsyncCompletions' object has no attribute 'parse'` | Update the OpenAI SDK using `python -m pip install -r requirements.txt`, then run `python scripts\smoke_agentscope.py`. |
 | No model response | Check network access, API quota, selected model/deployment name, and provider timeout/retry settings. |
 
-## Citation
+## Source credits
 
-```bibtex
-@misc{yang2025damcs,
-  title={LLM-Powered Decentralized Generative Agents with Adaptive Hierarchical Knowledge Graph for Cooperative Planning},
-  author={Hanqing Yang and Jingdi Chen and Marie Siew and Tania Lorido-Botran and Carlee Joe-Wong},
-  year={2025},
-  eprint={2502.05453},
-  archivePrefix={arXiv},
-  primaryClass={cs.AI},
-  url={https://arxiv.org/abs/2502.05453}
-}
-```
-
-See the [DAMCS project page](https://happyeureka.github.io/damcs/) and the [paper on arXiv](https://arxiv.org/abs/2502.05453) for the original method and evaluation.
+The Crafter environment and agent code are adapted from [13RENDA/Mcrafter_LLM_Agent](https://github.com/13RENDA/Mcrafter_LLM_Agent). See the [source checkout notes](DOWNLOAD_NOTES.md) for included components. The CUBE environment is distributed with its [upstream source record](third_party/coop2_cube/UPSTREAM.json) and [MIT license](third_party/coop2_cube/LICENSE).

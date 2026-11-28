@@ -54,6 +54,16 @@
       "output_price_per_million_tokens": null,
       "generate_kwargs": {}
     },
+    "glm_flash": {
+      "provider": "compatible",
+      "model": "ZHIPU/GLM-5.3-Flash",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "api_key_env": "QWEN_API_KEY",
+      "tier": "flash",
+      "input_price_per_million_tokens": null,
+      "output_price_per_million_tokens": null,
+      "generate_kwargs": {"reasoning_effort": "low"}
+    },
     "gpt": {
       "provider": "compatible",
       "model": "",

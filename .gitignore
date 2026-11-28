@@ -14,6 +14,9 @@ logs/
 tmp/
 videos/
 *.mp4
+/local_reports/
+/_qa_docx_render/
+/_qa_docx_tmp/
 
 # Local operating-system and IDE files
 .DS_Store

@@ -1,4 +1,4 @@
-# Windows-friendly dependency set for the reproduction workflow.
+# Windows-friendly dependency set for the CraftRelay environment.
 # Recommended interpreter: Python 3.10.
 
 # Core simulation and world rendering
